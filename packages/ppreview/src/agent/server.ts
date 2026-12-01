@@ -30,6 +30,7 @@ import {
   ddevRunningLimitDeps,
   enforceRunningLimit,
 } from "./tasks/running-limit.js";
+import { startWithinLimit } from "./tasks/start-project.js";
 import { syncForwardAuthAddress } from "./utils/traefik.js";
 import { warnIfWildcardNotApplied } from "./utils/tls.js";
 import ERROR_TEMPLATE from "./templates/error.html?raw";
@@ -260,29 +261,6 @@ export async function makeRoomUnderLimit(
     },
     ddevRunningLimitDeps(run),
   );
-}
-
-/**
- * Make room under max_running_projects, then start the project.
- *
- * A failure to make room does not block the start: a page that never comes
- * up is worse than a server one project over its limit.
- */
-async function startWithinLimit(projectName: string, deps: ServerDeps): Promise<void> {
-  try {
-    await deps.makeRoom();
-  } catch (error: unknown) {
-    console.error(`Could not make room for ${projectName}:`, error);
-  }
-
-  try {
-    const success = await deps.startProject(projectName);
-    deps.setProjectStatus(projectName, success ? "running" : "stopped");
-  } catch (error: unknown) {
-    // Leaving it "starting" forever would wedge the waiting page
-    deps.setProjectStatus(projectName, "stopped");
-    console.error(`Could not start ${projectName}:`, error);
-  }
 }
 
 /**

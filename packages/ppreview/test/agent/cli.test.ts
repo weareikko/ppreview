@@ -88,4 +88,35 @@ describe("ppreview agent", () => {
       }
     },
   );
+
+  it.skipIf(process.getuid?.() === 0)(
+    "fails start-project with the reason, for ppreview deploy",
+    async () => {
+      const root = mkdtempSync(join(tmpdir(), "ppreview-cli-"));
+      const config = join(root, "config.toml");
+      writeFileSync(
+        config,
+        [
+          'tld = "previews.example.com"',
+          `db_path = "${join(root, "db.sqlite")}"`,
+          `projects_dir = "${join(root, "www")}"`,
+          `project_list_path = "${join(root, "project_list.yaml")}"`,
+          "[backup]",
+          `dir = "${join(root, "backups")}"`,
+          "",
+        ].join("\n"),
+      );
+
+      try {
+        const { err } = await run(["start-project", "app", "--config", config]);
+
+        expect(err).toEqual([
+          `Error: ${join(root, "www", "app")} does not exist. Set projects_dir in the agent config to the directory that \`ppreview deploy\` uses`,
+        ]);
+        expect(process.exitCode).toBe(1);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
 });

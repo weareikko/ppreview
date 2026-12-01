@@ -1,5 +1,5 @@
 import { readFileSync, existsSync, watch } from "node:fs";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import type { DdevProject } from "../types.js";
 
 /** Strip a single pair of surrounding quotes. */
@@ -216,6 +216,31 @@ export async function startProject(
 }
 
 /**
+ * Run `ddev start` in a project directory, with its output on this process's
+ * stdout and stderr, and without a time limit.
+ *
+ * For `ppreview agent start-project`, which a deploy runs over SSH: the CI
+ * log shows what DDEV does, and a first start can pull images for many
+ * minutes. The directory works also for a project that DDEV does not list
+ * yet. Resolves whether the start succeeded.
+ */
+export function startProjectInDir(dir: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const child = spawn("ddev", ["start"], {
+      cwd: dir,
+      stdio: ["ignore", "inherit", "inherit"],
+      env: { ...process.env, DDEV_NONINTERACTIVE: "true" },
+    });
+
+    child.on("error", (error) => {
+      console.error(`ddev start failed: ${error.message}`);
+      resolve(false);
+    });
+    child.on("close", (code) => resolve(code === 0));
+  });
+}
+
+/**
  * Stop a DDEV project
  */
 export async function stopProject(
@@ -230,7 +255,7 @@ export async function stopProject(
  * List all DDEV projects with their live status.
  *
  * `ddev list -j` asks Docker, so a project started or stopped outside the
- * agent (by `ppreview deploy`, say) shows its real state here. It wraps the
+ * agent (by `ddev start` by hand, say) shows its real state here. It wraps the
  * entries in a `raw` array.
  */
 export async function listProjects(

@@ -18,7 +18,7 @@ This file can be older or newer than the CLI that your CI runs. `ppreview skill`
 
 1. Find the version of the agent on the server: `ssh ddev@<host> ppreview agent --version`.
 2. Pin the CLI to that version in CI: `npx ppreview@<version> deploy ...`. Use `@latest` only if you upgrade the server together with it.
-3. **Upgrade the agent before the CLI.** `ppreview deploy` and `ppreview destroy` run `ppreview agent destroy` on the server. An older agent does not know the new options, and the job fails. On the server, run `sudo ppreview agent upgrade` (as a user with sudo, not as `ddev`), then raise the CLI version in CI.
+3. **Upgrade the agent before the CLI.** `ppreview deploy` and `ppreview destroy` run `ppreview agent destroy` on the server, and `ppreview deploy` also runs `ppreview agent start-project`. An older agent does not know the new options, and the job fails. On the server, run `sudo ppreview agent upgrade` (as a user with sudo, not as `ddev`), then raise the CLI version in CI.
 4. The runner needs Node.js 24 or later, `ssh`, and `rsync` when you use `--sync`.
 
 ## Project names and URLs
@@ -40,7 +40,7 @@ Steps on the server, in this order:
 
 1. Cancel a removal that `ppreview destroy --delay` scheduled (`ppreview agent destroy <project> --cancel`).
 2. Clone the repository at `--branch`, or fetch and check out the branch when the clone exists. The first clone writes `.ddev/config.local.yaml` with the project name and the router ports of the server.
-3. `ddev start`, unless the project runs or `--no-start` is set.
+3. `ppreview agent start-project <project>`, unless `--no-start` is set. The agent applies `max_running_projects`, runs `ddev start` unless the project runs, and records the project as running, so the idle sweep stops it after `idle_timeout`.
 4. `--before-script`, on the server, outside the container.
 5. Rsync each `--sync` path. A directory is mirrored with `--delete`. A path that does not exist stops the deploy.
 6. `--create-script`, on the server, only on the deploy that created the project.
@@ -62,7 +62,7 @@ Steps on the server, in this order:
 | `--create-script <cmd>` | Command on the server, on the first deploy only. Use it for `ddev pull <provider> -y` or another one-time seed |
 | `--timeout` | Time limit of each remote command and of each `--sync` path: `10m` (default), `90s`, `1h`. A bare number is minutes |
 | `--projects-dir` | Default `~/www`. Must be the same as `projects_dir` in the agent config |
-| `--no-start` | Do not run `ddev start` |
+| `--no-start` | Do not start the project (no `ppreview agent start-project`) |
 | `--user` | Default `ddev`. Keep it: the agent refuses to run `destroy` as root |
 | `--port` | SSH port, default `22` |
 | `--ssh-options` | Extra SSH options. Use the `=` form: `--ssh-options="-i $KEY -o IdentitiesOnly=yes"` |
@@ -223,7 +223,7 @@ jobs:
 | `Cannot sync "<path>": no such file or directory. Did the build produce it?` | The build did not run in this job, or its artifacts did not reach it. Fix `artifacts`/`needs`, or the path |
 | `Command failed: rsync (exit code ENOENT)` | `rsync` is not installed on the runner. Install it before the deploy |
 | `ppreview: command not found` at "Cancel a scheduled removal", or `ppreview is not on the PATH of ...` | The agent is not installed on the server, or not on the PATH of the SSH user. Run `ppreview setup`, and connect as `ddev` |
-| `Unknown command: destroy`, or `Unknown option '--cancel'` or `'--delay'` | The agent is older than the CLI. Run `sudo ppreview agent upgrade` on the server, or pin the CLI to the agent version |
+| `Unknown command: destroy` or `start-project`, or `Unknown option '--cancel'` or `'--delay'` | The agent is older than the CLI. Run `sudo ppreview agent upgrade` on the server, or pin the CLI to the agent version |
 | `Error: run ppreview agent destroy as the ddev user, not root` | Remove `--user root` from `deploy` and `destroy` |
 | `cannot read /etc/ppreview/config.toml (EACCES): connect as the ddev user` | Same cause: connect as `ddev` |
 | `Refusing to remove ...: it is not inside the projects directory ...` | `--projects-dir` of deploy and `projects_dir` of the agent differ. Make them the same on the server |

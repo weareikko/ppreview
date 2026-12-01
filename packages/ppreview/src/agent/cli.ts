@@ -9,6 +9,7 @@ import {
   startScheduledDestroyScheduler,
 } from "./tasks/destroy-scheduled.js";
 import { startBackupSweepScheduler } from "./tasks/backup.js";
+import { startProjectForDeploy } from "./tasks/start-project.js";
 import { startAccessLogSweepScheduler } from "./tasks/access-logs.js";
 import { setup, audit } from "./setup/index.js";
 import { isRoot, setDryRun } from "./setup/steps.js";
@@ -34,6 +35,8 @@ Commands:
   audit                   Run security audit checks
   destroy <name>          Remove a project: DDEV project, directory, database records,
                           now or after a delay
+  start-project <name>    Start a project for ppreview deploy: within max_running_projects,
+                          safe from the idle sweep while it starts
   skill                   Print the agent skill (SKILL.md) of this version
   version                 Show version (also -v, --version)
   help                    Show this help (also -h, --help)
@@ -72,6 +75,9 @@ Destroy options:
   --cancel                Cancel the scheduled removal of the project
   --list                  List the scheduled removals
 
+Start-project options:
+  -c, --config <path>     Path to config file (same default as destroy)
+
 Upgrade/update options:
   --dry-run               Show what would be done without making changes
   --list                  List all migrations and their status (no install or restart)
@@ -109,6 +115,9 @@ Examples:
   ppreview agent destroy preview-42--my-app --delay 48h --backup
   ppreview agent destroy preview-42--my-app --cancel
   ppreview agent destroy --list
+
+  # Start a project (as the ddev user; ppreview deploy runs it)
+  ppreview agent start-project preview-42--my-app
 `;
 
 function printHelp(): void {
@@ -215,6 +224,39 @@ async function runDestroy(
     } else {
       await destroyProject(name!, config, { backup, timeoutMs });
     }
+  } catch (error) {
+    console.error(`Error: ${(error as Error).message}`);
+    process.exitCode = 1;
+  } finally {
+    closeDb();
+  }
+}
+
+/**
+ * Start a project for `ppreview deploy`. Runs as the ddev user, like
+ * destroy, and opens the same database as the service.
+ */
+async function runStartProject(
+  values: Record<string, unknown>,
+  name: string | undefined,
+): Promise<void> {
+  // DDEV refuses to run as root
+  if (isRoot()) {
+    console.error("Error: run ppreview agent start-project as the ddev user, not root");
+    process.exit(1);
+  }
+
+  if (!name) {
+    console.error("Error: a project name is required");
+    console.error("Example: ppreview agent start-project preview-42--my-app");
+    process.exit(1);
+  }
+
+  try {
+    const config = loadDestroyConfig(values.config as string | undefined);
+    exitOnConfigErrors(config);
+    openDestroyDb(config.dbPath);
+    await startProjectForDeploy(name!, config);
   } catch (error) {
     console.error(`Error: ${(error as Error).message}`);
     process.exitCode = 1;
@@ -465,6 +507,10 @@ export async function runAgent(args: string[]): Promise<void> {
 
     case "destroy":
       await runDestroy(values, positionals[1]);
+      break;
+
+    case "start-project":
+      await runStartProject(values, positionals[1]);
       break;
 
     default:

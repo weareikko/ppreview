@@ -9,6 +9,7 @@ import {
   stopProject,
   type DdevRunner,
 } from "../utils/ddev.js";
+import { loadProjectConfig, shouldNeverStop } from "../utils/project-config.js";
 import type { DdevProject, ProjectRecord } from "../types.js";
 
 /**
@@ -45,6 +46,17 @@ function isBusy(record: ProjectRecord): boolean {
   return record.status === "starting" || record.status === "destroying";
 }
 
+/**
+ * Whether a project's own config says `idle_timeout: never`, for the
+ * projects of DDEV's project list (name -> directory).
+ */
+export function neverStopsIn(projects: Map<string, string>): (name: string) => boolean {
+  return (name) => {
+    const projectDir = projects.get(name);
+    return projectDir ? shouldNeverStop(loadProjectConfig(projectDir)) : false;
+  };
+}
+
 export interface RunningLimitOptions {
   /** max_running_projects: 0 means no limit */
   max: number;
@@ -64,12 +76,13 @@ function isUp(project: DdevProject): boolean {
 /**
  * Bring the database in line with `ddev list`, and return that list.
  *
- * `ppreview deploy` runs `ddev start` itself, so the database does not know
- * about every running project. A project that runs while the database says
- * it is stopped (or has no record of it) was started outside the agent, most
- * likely by a deploy. It is recorded as running and accessed now: the idle
- * sweep then stops it after its idle timeout, and max_running_projects does
- * not stop it first, right after the deploy. A project the database says
+ * A project can start outside the agent (`ddev start` by hand, a deploy by
+ * a CLI older than `ppreview agent start-project`), so the database does not
+ * know about every running project. A project that runs while the database
+ * says it is stopped (or has no record of it) was started that way. It is
+ * recorded as running and accessed now: the idle sweep then stops it after
+ * its idle timeout, and max_running_projects does not stop it first, right
+ * after its start. A project the database says
  * runs while DDEV says it does not was stopped outside the agent, and is
  * recorded as stopped, so its next start is seen too.
  *

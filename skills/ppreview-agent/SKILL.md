@@ -1,6 +1,6 @@
 ---
 name: ppreview-agent
-description: Operate a ppreview server with `ppreview agent` (npm package ppreview), the agent that runs next to DDEV and Traefik. Covers setup flags, the ppreview-agent systemd service and its logs, upgrade and migrations, audit, destroy (--backup, --timeout, --delay, --cancel, --list), the keys of /etc/ppreview/config.toml (auth, idle timeout, max_running_projects, [backup], [tls]) and the per-project .ddev/config.ppreview.yaml. Use when you install, configure, upgrade, debug or clean up a server that hosts DDEV previews deployed with ppreview, or when you edit its config.toml.
+description: Operate a ppreview server with `ppreview agent` (npm package ppreview), the agent that runs next to DDEV and Traefik. Covers setup flags, the ppreview-agent systemd service and its logs, upgrade and migrations, audit, destroy (--backup, --timeout, --delay, --cancel, --list), start-project, the keys of /etc/ppreview/config.toml (auth, idle timeout, max_running_projects, [backup], [tls]) and the per-project .ddev/config.ppreview.yaml. Use when you install, configure, upgrade, debug or clean up a server that hosts DDEV previews deployed with ppreview, or when you edit its config.toml.
 license: MIT
 ---
 
@@ -30,7 +30,7 @@ This file can be older or newer than the agent on the server. `ppreview agent sk
 Which user runs which command:
 
 - As root (or with `sudo`): `setup`, `upgrade`, `audit`, edits of `config.toml`, `systemctl`. The `ddev` user has no general sudo.
-- As `ddev`: `destroy`. It refuses to run as root, because DDEV does not run as root and root could leave files in the database directory that the service cannot write.
+- As `ddev`: `destroy`, `start-project`. They refuse to run as root, because DDEV does not run as root and root could leave files in the database directory that the service cannot write.
 - As any user: `upgrade --list`, `version`, `help`, `skill`.
 
 ## Service and logs
@@ -138,6 +138,7 @@ Scheduled removals:
 
 - The service checks them every `idle_check_interval`, and removes each project whose date is past with the same steps.
 - A failed scheduled removal is logged in the journal and tried again at the next check. A removal that fails after its backup does not back up again.
+- While the agent starts the project (status `starting`), its removal waits for the next check.
 - `ppreview deploy` cancels the scheduled removal of the project it deploys. After the backup, the agent marks the removal as started, just before `ddev delete`. From then on, `--cancel` and a deploy fail with `the removal of <project> is in progress`.
 - The service makes the backup of a scheduled removal inside its sandbox. If `[backup] dir` is outside `/var/backups/ppreview`, `/home/ddev` and `/var/lib/ppreview`, each scheduled backup fails with `Cannot write to the backup directory` and the project is never removed.
 
@@ -148,6 +149,20 @@ cd <project directory>
 ddev import-db --file=/var/backups/ppreview/<project>/<timestamp>/db.sql.gz
 tar -xzf /var/backups/ppreview/<project>/<timestamp>/files.tar.gz -C <project directory>
 ```
+
+## `ppreview agent start-project`
+
+Run it as `ddev`. `ppreview deploy` runs it over SSH in step 3, instead of `ddev start`.
+
+```bash
+ppreview agent start-project preview-42--my-app
+```
+
+- It sets the status `starting`: the idle sweep and `max_running_projects` do not stop the project, the waiting page does not start it again, and a scheduled removal waits.
+- When another process is starting the project, it waits for that start, 10 minutes at most. It fails with `<project> is being removed` during a `destroy`.
+- Over `max_running_projects`, it stops the projects with the oldest access first, then runs `ddev start` in the project directory, unless DDEV shows the project running.
+- It sets the status `running` and a last access of now. After a failed `ddev start`, the status is `stopped` and the exit code is 1.
+- The directory comes from DDEV's project list, else `<projects_dir>/<name>`. Error `... does not exist. Set projects_dir ...`: `projects_dir` differs from `ppreview deploy --projects-dir`.
 
 ## `config.toml`
 
@@ -203,7 +218,8 @@ Validation errors that stop `start` and `destroy`: `tld is required`, `port must
 ## `max_running_projects`
 
 - Before the waiting page starts a stopped project, the agent counts the running projects and the projects it is starting. Over the limit, it stops the projects with the oldest access first.
-- `ppreview deploy` starts projects without the agent. The idle sweep then stops the projects with the oldest access until the server is under the limit.
+- `ppreview deploy` starts the project with `ppreview agent start-project`, which applies the same rule before `ddev start`.
+- The idle sweep stops the projects with the oldest access until the server is under the limit, for projects started outside the agent (`ddev start` by hand).
 - At each idle sweep, a project that `ddev list` shows up while the database says `stopped` (or has no row) gets the status `running` and a last access of now (log: `Set <name> to running`). The sweep then stops it after `idle_timeout`, also without `max_running_projects`. A project that the agent is starting or removing keeps its status.
 - Projects with `idle_timeout: never` are never stopped by this rule. If no other project can stop, the agent starts the project anyway and logs a warning.
 - A project that `destroy` is removing is never stopped by this rule or by the idle sweep.

@@ -13,7 +13,7 @@ import {
 } from "../utils/ddev.js";
 import { parseDuration } from "../utils/config.js";
 import { loadProjectConfig, shouldNeverStop, getIdleTimeoutMs } from "../utils/project-config.js";
-import { ddevRunningLimitDeps, enforceRunningLimit } from "./running-limit.js";
+import { ddevRunningLimitDeps, enforceRunningLimit, neverStopsIn } from "./running-limit.js";
 import type { AgentConfig } from "../types.js";
 
 /**
@@ -28,10 +28,10 @@ import type { AgentConfig } from "../types.js";
  * lists are deleted, so the sweep does not ask DDEV about them.
  *
  * Then brings the database in line with `ddev list`, and the server back
- * under max_running_projects: a deploy runs `ddev start` without asking the
- * agent, so only the sweep sees it. A project that a deploy started is
- * recorded as running and accessed now, so a later sweep stops it after its
- * idle timeout, also without max_running_projects.
+ * under max_running_projects: a project started outside the agent (`ddev
+ * start` by hand, an older deploy) is seen only here. It is recorded as
+ * running and accessed now, so a later sweep stops it after its idle
+ * timeout, also without max_running_projects.
  */
 export async function stopIdleProjects(
   config: AgentConfig,
@@ -87,13 +87,7 @@ export async function stopIdleProjects(
   }
 
   await enforceRunningLimit(
-    {
-      max: config.maxRunningProjects,
-      neverStops: (name) => {
-        const projectDir = projects.get(name);
-        return projectDir ? shouldNeverStop(loadProjectConfig(projectDir)) : false;
-      },
-    },
+    { max: config.maxRunningProjects, neverStops: neverStopsIn(projects) },
     ddevRunningLimitDeps(run),
   );
 }

@@ -119,7 +119,7 @@ export function updateProjectAccess(name: string, now: Clock = systemClock): voi
  * status "stopped". Returns whether the row changed.
  *
  * For a project that DDEV shows up while the database does not know it
- * runs: a deploy started it. One statement, so a busy status ("starting",
+ * runs: it started outside the agent. One statement, so a busy status ("starting",
  * "destroying") that another process sets meanwhile stays.
  */
 export function markProjectRunning(name: string, now: Clock = systemClock): boolean {
@@ -174,6 +174,28 @@ export function setProjectStatus(
       status_pid = excluded.status_pid
   `);
   stmt.run(name, now(), status, BUSY_STATUSES.includes(status) ? process.pid : null);
+}
+
+/**
+ * Set the status "starting", with the id of this process, unless the project
+ * has a busy status ("starting", "destroying") already. Returns whether it
+ * did.
+ *
+ * One statement, so of two processes that start the same project, only one
+ * gets it. Call releaseStaleStatuses first: a status whose process is gone
+ * still counts here.
+ */
+export function claimProjectStart(name: string, now: Clock = systemClock): boolean {
+  const database = getDb();
+  const stmt = database.prepare(`
+    INSERT INTO projects (name, last_access, status, status_pid)
+    VALUES (?, ?, 'starting', ?)
+    ON CONFLICT(name) DO UPDATE SET
+      status = 'starting',
+      status_pid = excluded.status_pid
+    WHERE projects.status NOT IN ('starting', 'destroying')
+  `);
+  return Number(stmt.run(name, now(), process.pid).changes) > 0;
 }
 
 /**

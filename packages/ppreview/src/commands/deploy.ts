@@ -82,22 +82,13 @@ export async function deploy(
   }
 
   // 3. Start DDEV if needed
+  //
+  // The agent starts it: it applies max_running_projects first, the idle
+  // sweep does not stop the project during the start, and the project is
+  // recorded as running and accessed now, so it stops after its idle timeout.
   if (!options.noStart) {
     step("Start DDEV container");
-
-    const statusResult = await io.exec(
-      options,
-      `cd ${projectDir} && ddev describe -j 2>/dev/null | jq -r '.raw.status // "stopped"'`,
-    );
-
-    const status = statusResult.stdout.trim();
-
-    if (status !== "running") {
-      info(`Status: ${status} — starting DDEV…`);
-      await io.exec(options, `cd ${projectDir} && DDEV_NONINTERACTIVE=true ddev start`);
-    } else {
-      info("Container already running");
-    }
+    await io.exec(options, `ppreview agent start-project ${ssh.shellQuote(projectName)}`);
   }
 
   // 4. Before script (on server, outside container)

@@ -1,5 +1,6 @@
 import { destroyProject, resolveProjectDir } from "./destroy-project.js";
 import {
+  getProject,
   getScheduledDestroy,
   getScheduledDestroys,
   scheduleDestroy,
@@ -88,6 +89,13 @@ export async function destroyScheduledProjects(
       const scheduled = getScheduledDestroy(name, now());
 
       if (!scheduled) {
+        continue;
+      }
+
+      // A deploy or the waiting page is starting it. The idle sweep sets a
+      // "starting" whose process is gone back to "running"
+      if (getProject(name)?.status === "starting") {
+        console.log(`Not destroying ${name} yet: the agent is starting it. Next sweep retries`);
         continue;
       }
 

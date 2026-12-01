@@ -52,6 +52,7 @@ export {
   closeDb,
   updateProjectAccess,
   markProjectRunning,
+  claimProjectStart,
   getProject,
   setProjectStatus,
   deleteProject,
@@ -90,6 +91,7 @@ export {
   startBackupSweepScheduler,
 } from "./tasks/backup.js";
 export { enforceRunningLimit } from "./tasks/running-limit.js";
+export { startProjectForDeploy } from "./tasks/start-project.js";
 export { startAccessLogSweepScheduler } from "./tasks/access-logs.js";
 
 // Server

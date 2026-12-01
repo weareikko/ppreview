@@ -134,7 +134,7 @@ The command checks the config as `start` does, and exits with an error before it
 
 `ppreview agent destroy <name> --delay <duration>` removes nothing. It records the removal date (now plus the delay) in the agent database and exits. The delay uses hours, minutes and seconds, in this order and without spaces: `48h`, `1h30m`, `90m`. The command refuses any other delay, for example `2d`, `1h30` or `48h 30m`. With `--backup`, the agent backs up the project before the scheduled removal, and keeps `--timeout` as the time limit of that backup. A new `--delay` for the same project replaces the date, the backup choice and the timeout, unless the removal has started.
 
-The agent service checks the scheduled removals every `idle_check_interval` (default `5m`). It removes each project whose date is past with the same steps as `ppreview agent destroy`. When a removal fails (for example, the backup fails), the agent logs the error, keeps the removal scheduled and tries again on the next check. A removal that fails after its backup (for example, the service stops during `ddev delete`) does not back up again on the next check: the backup is already made. A failure on one project does not stop the removal of the others.
+The agent service checks the scheduled removals every `idle_check_interval` (default `5m`). It removes each project whose date is past with the same steps as `ppreview agent destroy`. When a removal fails (for example, the backup fails), the agent logs the error, keeps the removal scheduled and tries again on the next check. A removal that fails after its backup (for example, the service stops during `ddev delete`) does not back up again on the next check: the backup is already made. A failure on one project does not stop the removal of the others. While the agent starts a project (status `starting`, for example during [`ppreview agent start-project`](#ppreview-agent-start-project)), its removal waits for the next check.
 
 The service makes the backup of a scheduled removal itself, inside its systemd sandbox (`ProtectSystem=strict`). The sandbox lets it write to `/var/backups/ppreview`, `/home/ddev` and `/var/lib/ppreview` only. When `[backup] dir` is another directory, each scheduled backup fails with a `Cannot write to the backup directory` error that names the sandbox, and the project is never removed. Keep `[backup] dir` inside one of these directories.
 
@@ -161,6 +161,21 @@ To restore a backup into a project:
 ddev import-db --file=/var/backups/ppreview/<project>/<timestamp>/db.sql.gz
 tar -xzf /var/backups/ppreview/<project>/<timestamp>/files.tar.gz -C <project directory>
 ```
+
+### `ppreview agent start-project`
+
+Start a project the way the waiting page starts one. `ppreview deploy` runs it over SSH in its step 3, instead of `ddev start`. Run it as the `ddev` user: the command refuses to run as root.
+
+```bash
+ppreview agent start-project preview-42--my-app
+```
+
+1. The project gets the status `starting` in the agent database. While it has this status, the idle sweep and [`max_running_projects`](#running-project-limit) do not stop it, the waiting page does not start it again, and a [scheduled removal](#scheduled-removals) waits for the next check. When another process is starting the project (the waiting page, `ppreview agent upgrade`), the command waits until that start ends, for 10 minutes at most. It fails when `ppreview agent destroy` is removing the project.
+2. When DDEV shows the project running, the command does not start it again.
+3. Else, over `max_running_projects`, it stops the running projects with the oldest access first. A project that DDEV does not list yet (its first deploy) counts too. Then it runs `ddev start` in the project directory and shows its output.
+4. The project gets the status `running` and a last access of now, so the idle sweep stops it after its idle timeout. When `ddev start` fails, the project gets the status `stopped` and the command exits with code 1.
+
+The command finds the project directory in DDEV's project list, else at `<projects_dir>/<name>`. It fails when that directory does not exist: set `projects_dir` to the directory that `ppreview deploy --projects-dir` uses. When the command is killed (for example, the CI job is cancelled), the agent sets the status back to `running` once the process is gone, and the idle sweep checks the project against DDEV. Option: `-c, --config <path>`, as for `destroy`.
 
 ### `ppreview agent upgrade` / `ppreview agent update`
 
@@ -319,14 +334,15 @@ idle_timeout: never
 
 ## Scale-to-zero
 
-Every `idle_check_interval`, the idle sweep stops each running project that had no request for its `idle_timeout`. At each sweep, the agent also compares `ddev list` with its database. A project that DDEV shows up (`running`, `starting` or `unhealthy`) while the database says `stopped`, or has no row for it, started outside the agent, for example with `ppreview deploy`. The agent sets it to `running` with a last access of now, and logs `Set <name> to running`. A later sweep stops it after its idle timeout, also when `max_running_projects` is `0`. A project that the database says runs while DDEV shows it down gets the status `stopped`. A project that the agent is starting or removing keeps its status. Servers deployed before this change need no migration: the next sweep corrects their database.
+Every `idle_check_interval`, the idle sweep stops each running project that had no request for its `idle_timeout`. At each sweep, the agent also compares `ddev list` with its database. A project that DDEV shows up (`running`, `starting` or `unhealthy`) while the database says `stopped`, or has no row for it, started outside the agent, for example with `ddev start` by hand. The agent sets it to `running` with a last access of now, and logs `Set <name> to running`. A later sweep stops it after its idle timeout, also when `max_running_projects` is `0`. A project that the database says runs while DDEV shows it down gets the status `stopped`. A project that the agent is starting or removing keeps its status. Servers deployed before this change need no migration: the next sweep corrects their database.
 
 ## Running project limit
 
 `max_running_projects` limits how many projects run at the same time, so that a burst of traffic on many previews does not use all the memory of the server. Unset or `0` means no limit.
 
 - Before the waiting page starts a stopped project, the agent counts the running projects: the projects that `ddev list` shows up, and the projects the agent is starting. The project to start is one of them. Over the limit, it stops the running projects with the oldest access first. When many previews start at the same time, each start frees its own slot.
-- `ppreview deploy` runs `ddev start` without the agent. The idle sweep (every `idle_check_interval`) stops the projects with the oldest access until the server is back under the limit. A project that a deploy started counts as accessed when the sweep first sees it (see [Scale-to-zero](#scale-to-zero)), so it is not the first one stopped.
+- `ppreview deploy` starts the project with [`ppreview agent start-project`](#ppreview-agent-start-project), which applies the same rule before `ddev start`.
+- A project started outside the agent (`ddev start` by hand, or a deploy with an older CLI) is not checked before it starts. The idle sweep (every `idle_check_interval`) stops the projects with the oldest access until the server is back under the limit. Such a project counts as accessed when the sweep first sees it (see [Scale-to-zero](#scale-to-zero)), so it is not the first one stopped.
 - Projects with `idle_timeout: never` are never stopped by this rule. When no other project can be stopped, the agent starts the project anyway and logs a warning.
 - A project that `ppreview agent destroy` is removing (also from a scheduled removal) is never stopped by this rule or by the idle sweep: its backup starts the project, and a stop would fail the backup. It still counts as running.
 - A start that the agent service did not finish (the service restarted during `ddev start`) does not keep its slot: when the service starts again, it sets the project back to `running`, and the idle sweep checks it against DDEV.

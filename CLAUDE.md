@@ -96,6 +96,7 @@ Commands:
 - `ppreview agent upgrade` (alias `update`) — Install the latest `ppreview`, run pending migrations, upgrade DDEV, restart the running DDEV projects one at a time when the DDEV version changed, restart the service
 - `ppreview agent audit` — Security audit checks
 - `ppreview agent destroy <name>` — Remove a project (DDEV project, directory, database rows); `ppreview destroy` calls it over SSH. Options: `--backup`, `--timeout`, `--delay`, `--cancel`, `--list`
+- `ppreview agent start-project <name>` — Start a project for `ppreview deploy` (step 3): status `starting` as a lock against idle stops and scheduled removals, `max_running_projects` before `ddev start`, then `running` with `last_access = now`
 - `ppreview agent version` / `help` — Print the version (also `-v`, `--version`) or the help (also `-h`, `--help`)
 - `ppreview agent skill` — Print `skills/ppreview-agent/SKILL.md`, bundled at build time
 
