@@ -10,7 +10,7 @@ import {
 import { listDdevProjects, nodeDdevRunner, type DdevRunner } from "../utils/ddev.js";
 import { openDestroyDb } from "./destroy-project.js";
 import { isUp } from "./running-limit.js";
-import type { DdevProject, ProjectRecord } from "../types.js";
+import type { DdevProject, ProjectRecord, ScheduledDestroy } from "../types.js";
 
 /**
  * The state of one project, as `ppreview agent status --json` prints it.
@@ -94,11 +94,17 @@ export function hasDrift(
  * Read the state of every project: the projects of the agent database, of
  * DDEV and of the scheduled removals, by name. Throws when `ddev list`
  * fails, because the drift cannot be known without it.
+ *
+ * `scheduled` lets a caller that also writes the scheduled removals read
+ * them once, so both show the same list.
  */
-export async function readAgentStatus(deps: StatusDeps = nodeStatusDeps()): Promise<AgentStatus> {
+export async function readAgentStatus(
+  deps: StatusDeps = nodeStatusDeps(),
+  scheduled: ScheduledDestroy[] = getScheduledDestroys(),
+): Promise<AgentStatus> {
   const ddev = new Map((await deps.listDdevProjects()).map((p) => [p.name, p.status]));
   const records = new Map(getProjects().map((r) => [r.name, r]));
-  const destroys = new Map(getScheduledDestroys().map((d) => [d.name, d.destroyAt]));
+  const destroys = new Map(scheduled.map((d) => [d.name, d.destroyAt]));
   const names = [...new Set([...records.keys(), ...ddev.keys(), ...destroys.keys()])].sort();
 
   const projects = names.map((name): ProjectState => {

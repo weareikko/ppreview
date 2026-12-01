@@ -10,7 +10,7 @@ import {
 } from "./tasks/destroy-scheduled.js";
 import { startBackupSweepScheduler } from "./tasks/backup.js";
 import { startProjectForDeploy } from "./tasks/start-project.js";
-import { startAccessLogSweepScheduler } from "./tasks/access-logs.js";
+import { ACCESS_LOG_RETAIN_DAYS, startAccessLogSweepScheduler } from "./tasks/access-logs.js";
 import { formatStatusTable, openExistingDb, readAgentStatus } from "./tasks/status.js";
 import { DEFAULT_SINCE, exportAgentState, parseSince } from "./tasks/export.js";
 import { setup, audit } from "./setup/index.js";
@@ -92,9 +92,11 @@ Status options:
 Export options:
   -c, --config <path>     Path to config file (default: first of /etc/ppreview/config.toml,
                           ./config.toml, ./ppreview.toml)
-  --dir <dir>             Directory of the files (required). Created when it does not exist
+  --dir <dir>             Directory of the files (required). Created when it does not exist.
+                          Must belong to you, not be a symbolic link, and not be
+                          writable by the group or others
   --since <duration>      Export the access logs of this last period: days, hours,
-                          minutes, seconds (7d, 1d12h, 90m). Default: 7d
+                          minutes, seconds (7d, 1d12h, 90m), 30d at most. Default: 7d
 
 Upgrade/update options:
   --dry-run               Show what would be done without making changes
@@ -336,7 +338,7 @@ async function runExport(values: Record<string, unknown>): Promise<void> {
   const sinceMs = parseSince(since);
 
   if (sinceMs === undefined) {
-    console.error(`Error: invalid --since "${since}". Expected a duration such as 7d, 1d12h or 90m`);
+    console.error(`Error: invalid --since "${since}". Expected a duration of ${ACCESS_LOG_RETAIN_DAYS}d or less, such as 7d, 1d12h or 90m`);
     process.exit(1);
   }
 

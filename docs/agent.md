@@ -165,10 +165,10 @@ ppreview agent export --dir /var/lib/ppreview/export --since 30d
 | Option | Description | Default |
 |--------|-------------|---------|
 | `-c`, `--config` | Path to the config file | first of `/etc/ppreview/config.toml`, `./config.toml`, `./ppreview.toml` |
-| `--dir` | Directory of the files. Required. The command creates it when it does not exist | - |
-| `--since` | Export the access logs of this last period. Days, hours, minutes and seconds, in this order and without spaces: `7d`, `1d12h`, `90m` | `7d` |
+| `--dir` | Directory of the files. Required. The command creates it when it does not exist. See the rules below | - |
+| `--since` | Export the access logs of this last period. Days, hours, minutes and seconds, in this order and without spaces: `7d`, `1d12h`, `90m`. `30d` at most: the agent keeps the access logs 30 days | `7d` |
 
-The command writes these files to `--dir`. It replaces the files of an earlier export:
+The command writes these files to `--dir`. It replaces the files of an earlier export only when it has written all of them:
 
 | File | Content |
 |---|---|
@@ -176,7 +176,11 @@ The command writes these files to `--dir`. It replaces the files of an earlier e
 | `scheduled-destroys.json` | The scheduled removals, soonest first |
 | `access-logs.ndjson` | The access logs from `--since`, oldest first, one JSON object on each line. An empty file when there is no log |
 
-The access logs contain IP addresses. The command gives the files the mode `600`, and a directory that it creates the mode `700`. It reads the database and does not change it. It exits with an error and writes no file when the database does not exist or when `ddev list` fails.
+The access logs contain IP addresses. The command writes each file to a new temporary file with the mode `600` in `--dir`. When all files are written, it renames them to their names. When a write fails, it removes the temporary files and keeps the files of the earlier export. A file of an earlier export, or a symbolic link with its name, is replaced and not followed.
+
+The command gives the mode `700` to a directory that it creates. It does not change the mode of a directory that exists. It refuses a `--dir` that is a symbolic link, that belongs to another user, or that the group or others can write to.
+
+The command opens the database read-only and does not change it. It exits with an error and writes no file when the database does not exist or when `ddev list` fails. It reads the scheduled removals one time, so `projects.json` and `scheduled-destroys.json` show the same list.
 
 These formats are a public contract, as the [Status JSON format](#status-json-format) is: a new version can add fields, but it does not rename or remove a field before the next major version.
 

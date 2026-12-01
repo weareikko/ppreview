@@ -125,13 +125,13 @@ Run it as `ddev`. It writes the full state as files, to read all of it at once.
 
 ```bash
 ppreview agent export --dir /var/lib/ppreview/export             # access logs of the last 7 days
-ppreview agent export --dir /var/lib/ppreview/export --since 30d # all logs: the agent keeps 30 days
+ppreview agent export --dir /var/lib/ppreview/export --since 30d # all logs: the agent keeps 30 days, the maximum
 ```
 
 - `projects.json`: the output of `status --json`.
 - `scheduled-destroys.json`: `{ "generatedAt", "scheduledDestroys": [{ "name", "destroyAt" (ISO date), "backup", "timeoutMs" (or null), "removing" }] }`, soonest first.
-- `access-logs.ndjson`: one `{ "project", "timestamp" (ISO date), "ip", "userAgent", "path" }` on each line, oldest first, from `--since` (default `7d`; days, hours, minutes, seconds in this order: `7d`, `1d12h`, `90m`).
-- Files have mode `600`, a new directory mode `700`: the logs hold IP addresses. An export replaces the files of the earlier one. There is no HTTP endpoint for the export.
+- `access-logs.ndjson`: one `{ "project", "timestamp" (ISO date), "ip", "userAgent", "path" }` on each line, oldest first, from `--since` (default `7d`, `30d` at most; days, hours, minutes, seconds in this order: `7d`, `1d12h`, `90m`).
+- Files have mode `600`, a new directory mode `700`: the logs hold IP addresses. The command writes temporary files first and renames them when all are written, so a failed export keeps the earlier files. It refuses a `--dir` that is a symbolic link, belongs to another user, or is writable by the group or others (`chmod go-w`). There is no HTTP endpoint for the export.
 - These formats are a public contract, like the status JSON.
 
 ## `ppreview agent destroy`

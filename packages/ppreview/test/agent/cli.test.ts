@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const pkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf-8")) as { version: string };
+/** The real user id, before a test mocks it. */
+const uid = process.getuid?.();
 const skill = readFileSync(new URL("../../../../skills/ppreview-agent/SKILL.md", import.meta.url), "utf-8");
 
 describe("ppreview agent", () => {
@@ -183,7 +185,9 @@ describe("ppreview agent", () => {
       expect(existsSync(dbPath)).toBe(false);
     });
 
-    it("exports the state to a directory", async () => {
+    // The directory must belong to the user, and root fails the root check
+    it.skipIf(uid === 0)("exports the state to a directory", async () => {
+      vi.mocked(process.getuid).mockReturnValue(uid!);
       const db = await import("../../src/agent/utils/db.js");
       db.initDb(dbPath);
       db.closeDb();
@@ -206,7 +210,7 @@ describe("ppreview agent", () => {
     it("refuses an export with a bad --since", async () => {
       const { err } = await run(["export", "--config", config, "--dir", root, "--since", "1w"]);
 
-      expect(err[0]).toBe('Error: invalid --since "1w". Expected a duration such as 7d, 1d12h or 90m');
+      expect(err[0]).toBe('Error: invalid --since "1w". Expected a duration of 30d or less, such as 7d, 1d12h or 90m');
       expect(process.exit).toHaveBeenCalledWith(1);
     });
 

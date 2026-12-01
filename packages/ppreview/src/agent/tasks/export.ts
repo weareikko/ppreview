@@ -1,7 +1,19 @@
-import { closeSync, mkdirSync, openSync, writeFileSync, writeSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import {
+  chmodSync,
+  closeSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs";
 import { join } from "node:path";
 import { parseDuration } from "../utils/config.js";
 import { getScheduledDestroys, iterateAccessLogsSince } from "../utils/db.js";
+import { ACCESS_LOG_RETAIN_DAYS } from "./access-logs.js";
 import { nodeStatusDeps, readAgentStatus, type StatusDeps } from "./status.js";
 
 /** The default time window of the exported access logs. */
@@ -14,7 +26,8 @@ const SINCE_REGEX = /^(?:(\d+)d)?((?:\d+h)?(?:\d+m)?(?:\d+s)?)$/;
 
 /**
  * Parse `--since`: a duration in days, hours, minutes and seconds, in this
- * order and without spaces. Returns undefined for anything else, or for zero.
+ * order and without spaces. Returns undefined for anything else, for zero,
+ * or for more than the access log retention: older logs do not exist.
  */
 export function parseSince(value: string): number | undefined {
   const match = SINCE_REGEX.exec(value);
@@ -24,7 +37,7 @@ export function parseSince(value: string): number | undefined {
   }
 
   const ms = Number(match[1] ?? 0) * DAY_MS + parseDuration(match[2]!);
-  return ms > 0 ? ms : undefined;
+  return ms > 0 && ms <= ACCESS_LOG_RETAIN_DAYS * DAY_MS ? ms : undefined;
 }
 
 /**
@@ -79,17 +92,22 @@ const LINES_PER_WRITE = 1000;
  *   first, one JSON object per line
  *
  * The access logs hold IP addresses, so the files are readable by their
- * owner only, and a new directory too. Throws when `ddev list` fails, as the
- * status does.
+ * owner only, and a new directory too. Each file is written to a new
+ * temporary file first, and the files replace those of an earlier export
+ * only when all of them are written: a failed export leaves the earlier
+ * one as it was. Throws when `ddev list` fails, as the status does, and
+ * then writes nothing.
  */
 export async function exportAgentState(
   dir: string,
   sinceMs: number,
   deps: StatusDeps = nodeStatusDeps(),
 ): Promise<ExportResult> {
-  const status = await readAgentStatus(deps);
+  // Read once: projects.json and scheduled-destroys.json show the same list
+  const scheduled = getScheduledDestroys();
+  const status = await readAgentStatus(deps, scheduled);
   const since = deps.now() - sinceMs;
-  const scheduledDestroys = getScheduledDestroys().map(
+  const scheduledDestroys = scheduled.map(
     ({ name, destroyAt, backup, timeoutMs, removing }): ScheduledDestroyExport => ({
       name,
       destroyAt: new Date(destroyAt).toISOString(),
@@ -99,13 +117,35 @@ export async function exportAgentState(
     }),
   );
 
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  writeJson(join(dir, "projects.json"), status);
-  writeJson(join(dir, "scheduled-destroys.json"), {
-    generatedAt: status.generatedAt,
-    scheduledDestroys,
-  });
-  const accessLogs = writeAccessLogs(join(dir, "access-logs.ndjson"), since);
+  prepareExportDir(dir);
+
+  const files: { temp: string; path: string }[] = [];
+  /** Create a new temporary file for `name`, for its owner only. */
+  const create = (name: string): number => {
+    const temp = join(dir, `.${name}.${randomUUID()}.tmp`);
+    const fd = openSync(temp, "wx", 0o600);
+    files.push({ temp, path: join(dir, name) });
+    return fd;
+  };
+  let accessLogs: number;
+
+  try {
+    writeJson(create("projects.json"), status);
+    writeJson(create("scheduled-destroys.json"), {
+      generatedAt: status.generatedAt,
+      scheduledDestroys,
+    });
+    accessLogs = writeAccessLogs(create("access-logs.ndjson"), since);
+
+    for (const { temp, path } of files) {
+      renameSync(temp, path);
+    }
+  } catch (error) {
+    for (const { temp } of files) {
+      rmSync(temp, { force: true });
+    }
+    throw error;
+  }
 
   return {
     projects: status.projects.length,
@@ -115,13 +155,43 @@ export async function exportAgentState(
   };
 }
 
-function writeJson(path: string, data: unknown): void {
-  writeFileSync(path, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
+/**
+ * Create `dir` for its owner only when it does not exist, and refuse a
+ * directory that another user could change: a symbolic link, a directory of
+ * another user, or one that the group or others can write to.
+ */
+function prepareExportDir(dir: string): void {
+  if (mkdirSync(dir, { recursive: true, mode: 0o700 }) !== undefined) {
+    // mkdir applies the umask
+    chmodSync(dir, 0o700);
+  }
+
+  const stat = lstatSync(dir);
+
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new Error(`${dir} is not a directory: a symbolic link is refused`);
+  }
+
+  if (stat.uid !== process.getuid?.()) {
+    throw new Error(`${dir} belongs to another user`);
+  }
+
+  if ((stat.mode & 0o022) !== 0) {
+    throw new Error(`${dir} is writable by its group or by others: run chmod go-w ${dir}`);
+  }
 }
 
-/** Write the access logs from `since`, and return how many. */
-function writeAccessLogs(path: string, since: number): number {
-  const fd = openSync(path, "w", 0o600);
+/** Write `data` as JSON to `fd`, then close it. */
+function writeJson(fd: number, data: unknown): void {
+  try {
+    writeFileSync(fd, `${JSON.stringify(data, null, 2)}\n`);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Write the access logs from `since` to `fd`, close it, and return how many. */
+function writeAccessLogs(fd: number, since: number): number {
   let count = 0;
   let lines: string[] = [];
 
