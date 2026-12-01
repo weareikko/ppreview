@@ -120,6 +120,13 @@ describe("ppreview agent", () => {
     },
   );
 
+  it("refuses --json for a command other than status", async () => {
+    const { err } = await run(["version", "--json"]);
+
+    expect(err).toEqual(["Error: --json is only for ppreview agent status, not version"]);
+    expect(process.exit).toHaveBeenCalledWith(1);
+  });
+
   describe("status", () => {
     let root: string;
     let config: string;

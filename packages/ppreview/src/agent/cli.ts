@@ -513,6 +513,12 @@ export async function runAgent(args: string[]): Promise<void> {
     return;
   }
 
+  // Other commands would ignore it, and a script would read text as JSON
+  if (values.json && command !== "status") {
+    console.error(`Error: --json is only for ppreview agent status, not ${command}`);
+    process.exit(1);
+  }
+
   switch (command) {
     case "help":
       printHelp();
