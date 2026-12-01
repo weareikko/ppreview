@@ -200,6 +200,27 @@ describe("listDdevProjects", () => {
     await expect(listDdevProjects(run)).rejects.toThrow("ddev list failed");
   });
 
+  it("reads the result after a JSON log line", async () => {
+    const run = runnerThatFinishesLater({
+      ok: true,
+      stdout: [
+        JSON.stringify({ level: "warning", msg: "a new DDEV version is available" }),
+        JSON.stringify({ level: "info", raw: [{ name: "a", status: "running" }] }),
+        "",
+      ].join("\n"),
+    });
+
+    const projects = await listDdevProjects(run);
+
+    expect(projects.map((p) => [p.name, p.status])).toEqual([["a", "running"]]);
+  });
+
+  it("throws for output that is null", async () => {
+    const run = runnerThatFinishesLater({ ok: true, stdout: "null" });
+
+    await expect(listDdevProjects(run)).rejects.toThrow("cannot read the output of ddev list");
+  });
+
   it("throws for output that is not JSON", async () => {
     const run = runnerThatFinishesLater({ ok: true, stdout: "not json at all" });
 

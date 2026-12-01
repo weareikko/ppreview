@@ -284,18 +284,27 @@ export async function listDdevProjects(
     throw new Error("ddev list failed");
   }
 
-  let data: { raw?: unknown };
+  // One JSON object per line: log lines can come before the result, which
+  // is the line with `raw`
+  const objects = stdout.split("\n").flatMap((line) => {
+    try {
+      const value: unknown = JSON.parse(line);
+      return value !== null && typeof value === "object" ? [value as { raw?: unknown }] : [];
+    } catch {
+      return [];
+    }
+  });
 
-  try {
-    data = JSON.parse(stdout) as { raw?: unknown };
-  } catch {
+  if (objects.length === 0) {
     throw new Error("cannot read the output of ddev list");
   }
 
-  // `ddev list -j` gives no `raw` array when there is no project
-  if (!Array.isArray(data.raw)) return [];
+  const raw = objects.find((object) => Array.isArray(object.raw))?.raw as Record<string, unknown>[] | undefined;
 
-  return data.raw.map((p: Record<string, unknown>) => ({
+  // `ddev list -j` gives no `raw` array when there is no project
+  if (raw === undefined) return [];
+
+  return raw.map((p) => ({
     name: p.name as string,
     status: p.status as DdevProject["status"],
     appRoot: p.approot as string,
