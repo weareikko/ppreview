@@ -50,6 +50,26 @@ describe("ppreview agent", () => {
     steps.setDryRun(false);
   });
 
+  it.each([
+    [["upgrade"], "done", undefined, { dryRun: undefined, auto: undefined }],
+    [["upgrade", "--auto"], "done", undefined, { dryRun: undefined, auto: true }],
+    [["upgrade", "--auto"], "locked", 0, { dryRun: undefined, auto: true }],
+    [["upgrade"], "locked", 1, { dryRun: undefined, auto: undefined }],
+    [["upgrade", "--auto"], "failed", 1, { dryRun: undefined, auto: true }],
+  ])("runs %j, which ends %s, with exit code %s", async (args, result, code, options) => {
+    const runUpgrade = vi.fn(() => result);
+    vi.doMock("../../src/agent/setup/upgrade.js", () => ({ runUpgrade }));
+
+    await run(args);
+
+    expect(runUpgrade).toHaveBeenCalledWith(options);
+    if (code === undefined) {
+      expect(process.exit).not.toHaveBeenCalled();
+    } else {
+      expect(process.exit).toHaveBeenCalledWith(code);
+    }
+  });
+
   it("prints the skill of the agent", async () => {
     const write = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
 

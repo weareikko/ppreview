@@ -10,7 +10,13 @@ import {
   readRouterPorts,
 } from "./ddev.js";
 import { configureDockerFirewall } from "./docker-firewall.js";
-import { installNode, installAgent, createAgentConfig, createSystemdService } from "./agent.js";
+import {
+  installNode,
+  installAgent,
+  createAgentConfig,
+  createSystemdService,
+  createUpgradeTimer,
+} from "./agent.js";
 import { hardenServer } from "./hardening.js";
 import { runAudit, printAuditResults } from "./audit.js";
 import { markAllMigrationsApplied } from "./migrations/index.js";
@@ -102,6 +108,7 @@ export async function setup(options: SetupOptions): Promise<void> {
       dnsEnv: options.dnsEnv,
     });
     createSystemdService();
+    createUpgradeTimer();
 
     // Step 7: Server hardening
     if (!options.noHardening) {

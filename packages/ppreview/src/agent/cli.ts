@@ -99,6 +99,8 @@ Export options:
                           minutes, seconds (7d, 1d12h, 90m), 30d at most. Default: 7d
 
 Upgrade/update options:
+  --auto                  Install only the versions without breaking changes: the same
+                          major (the same minor on 0.x). The weekly timer uses it
   --dry-run               Show what would be done without making changes
   --list                  List all migrations and their status (no install or restart)
 
@@ -122,6 +124,7 @@ Examples:
   # projects one at a time when the DDEV version changed, restart the service
   sudo ppreview agent upgrade
   sudo ppreview agent upgrade --dry-run
+  sudo ppreview agent upgrade --auto --dry-run
   ppreview agent upgrade --list
   sudo ppreview agent update          # alias for upgrade
 
@@ -415,11 +418,17 @@ function handleUpgrade(values: Record<string, unknown>): void {
     console.log("\x1b[33m⚠ Dry-run mode: no changes will be made\x1b[0m\n");
   }
 
-  // Build re-exec args so flags survive the binary swap after a self-update
-  const reExecArgs = ["agent", "upgrade", ...(dryRun ? ["--dry-run"] : [])];
-  runUpgrade(dryRun ?? false, reExecArgs);
+  const auto = values.auto as boolean | undefined;
+  const result = runUpgrade({ dryRun, auto });
 
-  if (!dryRun) {
+  if (result === "locked") {
+    // The timer runs again next week: a taken lock is not an error for it
+    process.exit(auto ? 0 : 1);
+  } else if (result === "failed") {
+    // After the service restart: systemd records the failure of the timer run
+    console.error("\n\x1b[31m✗ Upgrade complete, but some projects did not restart\x1b[0m\n");
+    process.exit(1);
+  } else if (!dryRun) {
     console.log("\n\x1b[32m✓ Upgrade complete!\x1b[0m\n");
   }
 }
@@ -547,6 +556,9 @@ export async function runAgent(args: string[]): Promise<void> {
 
       // Upgrade and destroy options
       list: { type: "boolean" },
+
+      // Upgrade options
+      auto: { type: "boolean" },
 
       // Destroy options
       backup: { type: "boolean" },

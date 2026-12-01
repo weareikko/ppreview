@@ -42,7 +42,7 @@ ppreview agent start --port 9877
 
 ### `ppreview agent setup`
 
-Server setup, run as root. It installs Docker, DDEV and Node.js, configures DDEV and Traefik for forward auth, writes `/etc/ppreview/config.toml`, installs the agent as a systemd service and hardens the server. You configure the wildcard DNS yourself. Setup takes its options from flags only: it asks no questions.
+Server setup, run as root. It installs Docker, DDEV and Node.js, configures DDEV and Traefik for forward auth, writes `/etc/ppreview/config.toml`, installs the agent as a systemd service, enables the [weekly automatic upgrade](#automatic-upgrade) and hardens the server. You configure the wildcard DNS yourself. Setup takes its options from flags only: it asks no questions.
 
 ```bash
 sudo ppreview agent setup --tld=previews.example.com
@@ -319,17 +319,28 @@ The command finds the project directory in DDEV's project list, else at `<projec
 
 ### `ppreview agent upgrade` / `ppreview agent update`
 
-Upgrade the server to the latest version of `ppreview` in one command. `update` is an alias for `upgrade`.
+Upgrade `ppreview` and DDEV on the server in one command. `update` is an alias for `upgrade`.
 
 Steps:
-1. **Check for updates** — queries the npm registry for the latest version
-2. **Install** — runs `npm install -g ppreview@latest` if a newer version is available
+1. **Check for updates** — reads all the published versions with `npm view ppreview versions --json` and selects the highest stable version that is newer than the installed one
+2. **Install** — runs `npm install -g ppreview@<version>` with the selected version, then runs the new binary for the next steps. A failure is reported as a warning and does not stop the upgrade
 3. **Migrations** — runs any pending server migrations (forward-only, idempotent)
-4. **DDEV** — upgrades the `ddev` package from its apt repository, printing the version before and after. Skipped when DDEV is not installed; a failure is reported as a warning and does not stop the upgrade
+4. **DDEV** — reads the versions of the `ddev` package with `apt-cache madison ddev`, selects the highest stable version that is newer than the installed one, and installs it with `apt-get install -y ddev=<version>`. Skipped when DDEV is not installed; a failure is reported as a warning and does not stop the upgrade
 5. **Running projects** — restarts the running DDEV projects when the DDEV version changed (see below)
 6. **Restart** — restarts the `ppreview-agent` systemd service
 
-DDEV is updated here rather than by `unattended-upgrades` on purpose: a DDEV major landing unattended can break running previews, so it happens when an operator runs the command and can watch the result.
+The upgrade selects only stable `MAJOR.MINOR.PATCH` versions. It ignores prereleases and other versions. For DDEV, it compares the apt version without its epoch (`1:1.24.3` is `1.24.3`).
+
+With `--auto`, the upgrade selects only the versions without breaking changes:
+
+- On 1.x and later, the highest newer version with the same major number. `1.24.3` can go to `1.26.0`, never to `2.0.0`.
+- On 0.x, the highest newer version with the same minor number. `0.2.3` can go to `0.2.5`, never to `0.3.0`: on 0.x, a breaking change gives a minor bump.
+
+The same rule applies to `ppreview` and to DDEV. All other steps stay the same.
+
+Only one upgrade runs at a time. The upgrade takes an exclusive lock (`flock`) on `/run/ppreview-upgrade.lock`, and the kernel releases it when the upgrade process stops. When another upgrade holds the lock, `--auto` changes nothing and exits with code 0, and a manual upgrade changes nothing and exits with code 1. `--dry-run` does not take the lock.
+
+DDEV is updated here rather than by `unattended-upgrades` on purpose: the upgrade selects its version with the rule above, and restarts the running projects after it.
 
 A running project keeps its old containers after a DDEV upgrade. For example, it keeps the old `ddev-webserver` image and its PHP version. To apply the new DDEV at once, step 5 does these operations:
 
@@ -337,9 +348,9 @@ A running project keeps its old containers after a DDEV upgrade. For example, it
 - It downloads the new images with `ddev utility download-images` while the projects still run. If the download fails, it shows a warning and continues.
 - It restarts the projects with `ddev restart`, one at a time. Only one project is down at a time.
 - During its restart, a project has the status `starting` in the agent database. The idle sweep and `max_running_projects` do not stop it, and the waiting page does not start it again. If a project is already `starting` or `destroying`, the step skips it.
-- If a restart fails, the step shows a warning and continues with the next project. At the end, it lists the projects that failed. The upgrade does not fail.
+- If a restart fails, the step shows a warning and continues with the next project. At the end, it lists the projects that failed. The upgrade restarts the service, then exits with code 1.
 
-The step does nothing when the DDEV version did not change or when the apt upgrade failed. With `--dry-run`, it shows the projects that it would restart and changes nothing.
+The step does nothing when the DDEV version did not change or when the apt install failed. With `--dry-run`, it shows the selected versions and the projects that it would restart, and changes nothing. A dry run reads the apt lists but does not refresh them.
 
 The first restart after a DDEV version change can also recreate the `ddev-router` container. All previews can then stop for a few seconds, one time.
 
@@ -351,6 +362,9 @@ sudo ppreview agent upgrade
 
 # Preview what would be done without making changes
 sudo ppreview agent upgrade --dry-run
+
+# Show the versions that the weekly timer would install, without changes
+sudo ppreview agent upgrade --auto --dry-run
 
 # List all migrations and their status (no install or restart)
 ppreview agent upgrade --list
@@ -364,6 +378,25 @@ Example `--list` output:
 ```
 
 Migration state is stored in `/etc/ppreview/.migrations.json` and updated after each individual migration, so a partial failure leaves the state consistent.
+
+#### Automatic upgrade
+
+Setup enables the `ppreview-upgrade.timer` systemd timer. Each week, at a random time in a 24-hour window, it starts the `ppreview-upgrade` service, which runs `ppreview agent upgrade --auto` as root. When the server was off at the planned time, the timer starts the service at the next boot. Migration `0026__upgrade_timer` adds the timer to a server set up before it.
+
+The automatic upgrade never installs a version with breaking changes: a new major version, or a new minor version on 0.x. Install these versions with `sudo ppreview agent upgrade`, when you can watch the result.
+
+```bash
+# Show the result of each run
+journalctl -u ppreview-upgrade
+
+# Show the next run
+systemctl list-timers ppreview-upgrade.timer
+
+# Disable the automatic upgrade
+sudo systemctl disable --now ppreview-upgrade.timer
+```
+
+When a project does not restart, the run exits with code 1, and systemd shows the `ppreview-upgrade` service as failed.
 
 ### Migrate from Trafic
 

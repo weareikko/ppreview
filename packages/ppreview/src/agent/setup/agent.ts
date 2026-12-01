@@ -301,3 +301,60 @@ WantedBy=multi-user.target
   success("ppreview agent service started");
   info("View logs: journalctl -u ppreview-agent -f");
 }
+
+/** The systemd unit that runs the automatic upgrade. */
+export const UPGRADE_SERVICE_UNIT = "/etc/systemd/system/ppreview-upgrade.service";
+
+/** The systemd timer that starts the automatic upgrade each week. */
+export const UPGRADE_TIMER_UNIT = "/etc/systemd/system/ppreview-upgrade.timer";
+
+/**
+ * Create and enable the weekly automatic upgrade.
+ *
+ * `ppreview agent upgrade --auto` installs only the versions of ppreview and
+ * DDEV without breaking changes. The service runs as root, as the manual
+ * upgrade does. A oneshot service has no start timeout by default, so a long
+ * upgrade is not killed.
+ */
+export function createUpgradeTimer(io: SetupIo = nodeIo): void {
+  step("Create automatic upgrade timer");
+
+  io.writeFile(
+    UPGRADE_SERVICE_UNIT,
+    `[Unit]
+Description=ppreview automatic upgrade (ppreview and DDEV, no breaking changes)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/env ppreview agent upgrade --auto
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=ppreview-upgrade
+`,
+  );
+
+  io.writeFile(
+    UPGRADE_TIMER_UNIT,
+    `[Unit]
+Description=Weekly automatic upgrade of ppreview and DDEV
+
+[Timer]
+OnCalendar=weekly
+RandomizedDelaySec=24h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+`,
+  );
+
+  io.exec(`chmod 644 ${UPGRADE_SERVICE_UNIT} ${UPGRADE_TIMER_UNIT}`);
+  io.exec("systemctl daemon-reload");
+  io.exec("systemctl enable --now ppreview-upgrade.timer");
+
+  success("Weekly automatic upgrade enabled");
+  info("View logs: journalctl -u ppreview-upgrade");
+  info("Disable: systemctl disable --now ppreview-upgrade.timer");
+}
