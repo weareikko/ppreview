@@ -148,6 +148,17 @@ export function getProject(name: string): ProjectRecord | undefined {
 }
 
 /**
+ * Get every project record, by name
+ */
+export function getProjects(): ProjectRecord[] {
+  const database = getDb();
+  const stmt = database.prepare(
+    "SELECT name, last_access as lastAccess, status FROM projects ORDER BY name",
+  );
+  return stmt.all() as unknown as ProjectRecord[];
+}
+
+/**
  * The statuses a process sets while it works on a project: "starting" (the
  * waiting page, in the service, and `ppreview agent upgrade`) and "destroying"
  * (`ppreview agent destroy`).

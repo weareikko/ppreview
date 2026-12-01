@@ -1,6 +1,6 @@
 ---
 name: ppreview-agent
-description: Operate a ppreview server with `ppreview agent` (npm package ppreview), the agent that runs next to DDEV and Traefik. Covers setup flags, the ppreview-agent systemd service and its logs, upgrade and migrations, audit, destroy (--backup, --timeout, --delay, --cancel, --list), start-project, the keys of /etc/ppreview/config.toml (auth, idle timeout, max_running_projects, [backup], [tls]) and the per-project .ddev/config.ppreview.yaml. Use when you install, configure, upgrade, debug or clean up a server that hosts DDEV previews deployed with ppreview, or when you edit its config.toml.
+description: Operate a ppreview server with `ppreview agent` (npm package ppreview), the agent that runs next to DDEV and Traefik. Covers setup flags, the ppreview-agent systemd service and its logs, upgrade and migrations, audit, status (--json, drift between the agent database and DDEV), destroy (--backup, --timeout, --delay, --cancel, --list), start-project, the keys of /etc/ppreview/config.toml (auth, idle timeout, max_running_projects, [backup], [tls]) and the per-project .ddev/config.ppreview.yaml. Use when you install, configure, upgrade, debug or clean up a server that hosts DDEV previews deployed with ppreview, or when you edit its config.toml.
 license: MIT
 ---
 
@@ -30,7 +30,7 @@ This file can be older or newer than the agent on the server. `ppreview agent sk
 Which user runs which command:
 
 - As root (or with `sudo`): `setup`, `upgrade`, `audit`, edits of `config.toml`, `systemctl`. The `ddev` user has no general sudo.
-- As `ddev`: `destroy`, `start-project`. They refuse to run as root, because DDEV does not run as root and root could leave files in the database directory that the service cannot write.
+- As `ddev`: `status`, `destroy` and `start-project`. They refuse to run as root, because DDEV does not run as root and root could leave files in the database directory that the service cannot write.
 - As any user: `upgrade --list`, `version`, `help`, `skill`.
 
 ## Service and logs
@@ -102,6 +102,21 @@ Run it as root. `ufw status` and the files under `/var/lib/docker` need root, so
 The `Update run` check runs `unattended-upgrade --dry-run --verbose`, which downloads the pending updates but installs nothing. It fails when the run cannot parse `/etc/apt/apt.conf.d/50unattended-upgrades` or stops with a Python traceback. As another user than root, it only warns.
 
 Setup writes that file: Ubuntu's release, security, updates and ESM pockets in `Allowed-Origins` (`origin:archive` pairs only), Docker Engine and Node.js from NodeSource in `Origins-Pattern`. DDEV is not in it.
+
+## `ppreview agent status`
+
+Run it as `ddev`. It shows each project of the agent database, of `ddev list` and of the scheduled removals, sorted by name.
+
+```bash
+ppreview agent status          # table: NAME, DB, DDEV, LAST ACCESS, REMOVAL, DRIFT
+ppreview agent status --json   # the same state as JSON
+```
+
+- It reads the database and changes nothing. A missing database is an error (`<db_path> does not exist`). A failed `ddev list` is an error too.
+- `drift` is `true` when the database and DDEV disagree: `running` in the database and not up in DDEV, `stopped` in the database and up in DDEV, a row for a project that DDEV does not list, or no row for a project that DDEV shows up. `starting` and `destroying` never have drift. Up means `running`, `starting` or `unhealthy`.
+- Use the JSON output in scripts, not the SQLite database: the JSON format is a public contract (fields are added, never renamed or removed before a major version), the database schema is not.
+
+JSON shape: `{ "generatedAt": ISO date, "projects": [{ "name", "dbStatus" (or null), "ddevStatus" (or null), "lastAccess" (ISO date or null), "destroyAt" (ISO date or null), "drift" (boolean) }] }`. See "Status JSON format" in `docs/agent.md`.
 
 ## `ppreview agent destroy`
 
@@ -247,7 +262,7 @@ idle_timeout: never  # or a duration such as 2h
 | Preview stays on the waiting page | `ddev list`, then `ddev start` in the project directory to see the DDEV error. Check `max_running_projects` and the journal |
 | A deploy fails in `git fetch` with `getaddrinfo() thread failed to start`, or in `mkcert` with `failed to create new OS thread` | The `ddev` user is at its `nproc` limit (`/etc/security/limits.d/ppreview.conf`). Run `sudo ppreview agent audit` (`ddev threads` check) and `ddev list`. Stop projects, or set `max_running_projects` |
 | Project stops too soon | Raise `idle_timeout`, or set `idle_timeout: never` in the project |
-| `cannot read ... (EACCES): connect as the ddev user` | Run `destroy` as `ddev`, not as another user |
+| `cannot read ... (EACCES): connect as the ddev user` | Run `destroy` and `status` as `ddev`, not as another user |
 | `Refusing to remove ...: it is not inside the projects directory` | Set `projects_dir` to the directory that `ppreview deploy` uses |
 | `The backup timed out ...` | Run again with a larger `--timeout`, for example `1h` |
 | `Cannot write to the backup directory` | Put `[backup] dir` in `/var/backups/ppreview`, `/home/ddev` (not `projects_dir`) or `/var/lib/ppreview`, owned by `ddev` |

@@ -261,26 +261,46 @@ export async function stopProject(
 export async function listProjects(
   run: DdevRunner = nodeDdevRunner,
 ): Promise<DdevProject[]> {
-  const { ok, stdout } = await run(["list", "-j"], 30000);
-
-  if (!ok) {
-    return [];
-  }
-
   try {
-    const data = JSON.parse(stdout);
-
-    if (!Array.isArray(data.raw)) return [];
-
-    return data.raw.map((p: Record<string, unknown>) => ({
-      name: p.name as string,
-      status: p.status as DdevProject["status"],
-      appRoot: p.approot as string,
-      httpURLs: (p.httpURLs as string[]) ?? [],
-      httpsURLs: (p.httpsURLs as string[]) ?? [],
-      type: p.type as string,
-    }));
+    return await listDdevProjects(run);
   } catch {
     return [];
   }
+}
+
+/**
+ * List all DDEV projects with their live status, like `listProjects`, but
+ * throw when `ddev list` fails or its output cannot be read.
+ *
+ * For a caller that shows the list: an empty list there says that DDEV has
+ * no project, which is false when DDEV did not answer.
+ */
+export async function listDdevProjects(
+  run: DdevRunner = nodeDdevRunner,
+): Promise<DdevProject[]> {
+  const { ok, stdout } = await run(["list", "-j"], 30000);
+
+  if (!ok) {
+    throw new Error("ddev list failed");
+  }
+
+  let data: { raw?: unknown };
+
+  try {
+    data = JSON.parse(stdout) as { raw?: unknown };
+  } catch {
+    throw new Error("cannot read the output of ddev list");
+  }
+
+  // `ddev list -j` gives no `raw` array when there is no project
+  if (!Array.isArray(data.raw)) return [];
+
+  return data.raw.map((p: Record<string, unknown>) => ({
+    name: p.name as string,
+    status: p.status as DdevProject["status"],
+    appRoot: p.approot as string,
+    httpURLs: (p.httpURLs as string[]) ?? [],
+    httpsURLs: (p.httpsURLs as string[]) ?? [],
+    type: p.type as string,
+  }));
 }

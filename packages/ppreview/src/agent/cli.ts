@@ -11,6 +11,7 @@ import {
 import { startBackupSweepScheduler } from "./tasks/backup.js";
 import { startProjectForDeploy } from "./tasks/start-project.js";
 import { startAccessLogSweepScheduler } from "./tasks/access-logs.js";
+import { formatStatusTable, openExistingDb, readAgentStatus } from "./tasks/status.js";
 import { setup, audit } from "./setup/index.js";
 import { isRoot, setDryRun } from "./setup/steps.js";
 import { listMigrations } from "./setup/migrations/index.js";
@@ -37,6 +38,8 @@ Commands:
                           now or after a delay
   start-project <name>    Start a project for ppreview deploy: within max_running_projects,
                           safe from the idle sweep while it starts
+  status                  Show each project: status in the agent database and in DDEV,
+                          last access, scheduled removal, drift between the two statuses
   skill                   Print the agent skill (SKILL.md) of this version
   version                 Show version (also -v, --version)
   help                    Show this help (also -h, --help)
@@ -78,6 +81,11 @@ Destroy options:
 Start-project options:
   -c, --config <path>     Path to config file (same default as destroy)
 
+Status options:
+  -c, --config <path>     Path to config file (default: first of /etc/ppreview/config.toml,
+                          ./config.toml, ./ppreview.toml)
+  --json                  Print the state as JSON (format: docs/agent.md)
+
 Upgrade/update options:
   --dry-run               Show what would be done without making changes
   --list                  List all migrations and their status (no install or restart)
@@ -118,6 +126,10 @@ Examples:
 
   # Start a project (as the ddev user; ppreview deploy runs it)
   ppreview agent start-project preview-42--my-app
+
+  # Show the state of the projects (as the ddev user, never as root)
+  ppreview agent status
+  ppreview agent status --json
 `;
 
 function printHelp(): void {
@@ -257,6 +269,30 @@ async function runStartProject(
     exitOnConfigErrors(config);
     openDestroyDb(config.dbPath);
     await startProjectForDeploy(name!, config);
+  } catch (error) {
+    console.error(`Error: ${(error as Error).message}`);
+    process.exitCode = 1;
+  } finally {
+    closeDb();
+  }
+}
+
+/**
+ * Print the state of every project. Runs as the ddev user, like destroy:
+ * DDEV refuses to run as root, and root could leave files in the database
+ * directory that the service cannot write to.
+ */
+async function runStatus(values: Record<string, unknown>): Promise<void> {
+  if (isRoot()) {
+    console.error("Error: run ppreview agent status as the ddev user, not root");
+    process.exit(1);
+  }
+
+  try {
+    const config = loadDestroyConfig(values.config as string | undefined);
+    openExistingDb(config.dbPath);
+    const status = await readAgentStatus();
+    console.log(values.json ? JSON.stringify(status, null, 2) : formatStatusTable(status));
   } catch (error) {
     console.error(`Error: ${(error as Error).message}`);
     process.exitCode = 1;
@@ -459,6 +495,9 @@ export async function runAgent(args: string[]): Promise<void> {
       timeout: { type: "string" },
       delay: { type: "string" },
       cancel: { type: "boolean" },
+
+      // Status options
+      json: { type: "boolean" },
     },
   });
 
@@ -511,6 +550,10 @@ export async function runAgent(args: string[]): Promise<void> {
 
     case "start-project":
       await runStartProject(values, positionals[1]);
+      break;
+
+    case "status":
+      await runStatus(values);
       break;
 
     default:

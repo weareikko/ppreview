@@ -11,6 +11,7 @@ The server side of [ppreview](https://github.com/weareikko/ppreview): auth, scal
 - **Backups on removal** — Dump the database and archive the upload directories before a project is removed
 - **Scheduled removal** — Remove a project after a delay; a new deploy cancels it
 - **Running limit** — `max_running_projects` stops the least recently used projects
+- **State as JSON** — `ppreview agent status --json` shows each project in the agent database and in DDEV, and the difference between the two
 
 ## Installation
 
@@ -83,6 +84,67 @@ The simulated run is `unattended-upgrade --dry-run --verbose`. It downloads the 
 ```bash
 sudo ppreview agent audit
 ```
+
+### `ppreview agent status`
+
+Show the state of each project: its status in the agent database, its status in DDEV, its last access and its scheduled removal. Run it as the `ddev` user. The command refuses to run as root, because DDEV does not run as root.
+
+```bash
+ppreview agent status
+# or with custom config
+ppreview agent status --config /etc/ppreview/config.toml
+# the same state as JSON
+ppreview agent status --json
+```
+
+| Option | Description | Default |
+|--------|-------------|---------|
+| `-c`, `--config` | Path to the config file | first of `/etc/ppreview/config.toml`, `./config.toml`, `./ppreview.toml` |
+| `--json` | Print the state as JSON. See [Status JSON format](#status-json-format) | `false` |
+
+The command shows the projects of the agent database, of `ddev list` and of the scheduled removals, sorted by name. It reads the database and does not change it. It does not create a missing database: it exits with the error `<db_path> does not exist`. It also exits with an error when `ddev list` fails, because it cannot compare the two statuses without DDEV.
+
+The agent database and DDEV can disagree. For example, `ppreview deploy` starts a project with `ddev start` without the agent, and the agent database can keep the status `stopped`. The `DRIFT` column (`drift` in JSON) shows these projects. A project has drift when:
+
+| Database status | DDEV status | Drift |
+|---|---|---|
+| `running` | not `running`, `starting` or `unhealthy`, or DDEV does not list the project | yes |
+| `stopped` | `running`, `starting` or `unhealthy`, or DDEV does not list the project | yes |
+| no row | `running`, `starting` or `unhealthy` | yes |
+| `starting` or `destroying` | any | no: a process works on the project |
+
+A project that has never had a request has no row in the database. When DDEV shows it stopped, it has no drift.
+
+#### Status JSON format
+
+`ppreview agent status --json` prints one JSON object. This format is a public contract: a new version can add fields, but it does not rename or remove a field before the next major version. Ignore the fields that you do not know.
+
+```json
+{
+  "generatedAt": "2026-12-01T10:00:00.000Z",
+  "projects": [
+    {
+      "name": "preview-42--my-app",
+      "dbStatus": "stopped",
+      "ddevStatus": "running",
+      "lastAccess": "2026-12-01T09:12:44.000Z",
+      "destroyAt": null,
+      "drift": true
+    }
+  ]
+}
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `generatedAt` | string | Date of the read, ISO 8601 in UTC |
+| `projects` | array | One object for each project, sorted by `name` |
+| `projects[].name` | string | DDEV project name |
+| `projects[].dbStatus` | string or `null` | Status in the agent database: `running`, `stopped`, `starting` or `destroying`. `null` when the database has no row for the project |
+| `projects[].ddevStatus` | string or `null` | Status from `ddev list`, for example `running`, `stopped`, `paused` or `unhealthy`. `null` when DDEV does not list the project |
+| `projects[].lastAccess` | string or `null` | Date of the last request through the agent, ISO 8601 in UTC. `null` when the database has no row for the project |
+| `projects[].destroyAt` | string or `null` | Date of the scheduled removal, ISO 8601 in UTC. `null` when no removal is scheduled |
+| `projects[].drift` | boolean | `true` when the database status and the DDEV status disagree. See the table above |
 
 ### `ppreview agent version` / `ppreview agent help`
 

@@ -97,6 +97,7 @@ Commands:
 - `ppreview agent audit` — Security audit checks
 - `ppreview agent destroy <name>` — Remove a project (DDEV project, directory, database rows); `ppreview destroy` calls it over SSH. Options: `--backup`, `--timeout`, `--delay`, `--cancel`, `--list`
 - `ppreview agent start-project <name>` — Start a project for `ppreview deploy` (step 3): status `starting` as a lock against idle stops and scheduled removals, `max_running_projects` before `ddev start`, then `running` with `last_access = now`
+- `ppreview agent status` — Show each project: status in the database and in DDEV, last access, scheduled removal, drift. `--json` prints the format documented in `docs/agent.md` (public contract)
 - `ppreview agent version` / `help` — Print the version (also `-v`, `--version`) or the help (also `-h`, `--help`)
 - `ppreview agent skill` — Print `skills/ppreview-agent/SKILL.md`, bundled at build time
 

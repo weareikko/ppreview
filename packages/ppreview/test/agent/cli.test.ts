@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -119,4 +119,71 @@ describe("ppreview agent", () => {
       }
     },
   );
+
+  describe("status", () => {
+    let root: string;
+    let config: string;
+    let dbPath: string;
+
+    beforeEach(() => {
+      root = mkdtempSync(join(tmpdir(), "ppreview-cli-"));
+      config = join(root, "config.toml");
+      dbPath = join(root, "db.sqlite");
+      writeFileSync(config, `tld = "previews.example.com"\ndb_path = "${dbPath}"\n`);
+      vi.doMock("../../src/agent/utils/ddev.js", async (importOriginal) => ({
+        ...(await importOriginal<typeof import("../../src/agent/utils/ddev.js")>()),
+        listDdevProjects: () =>
+          Promise.resolve([{ name: "app", status: "running", appRoot: "", httpURLs: [], httpsURLs: [], type: "php" }]),
+      }));
+      vi.spyOn(process, "getuid").mockReturnValue(1000);
+    });
+
+    afterEach(() => {
+      vi.doUnmock("../../src/agent/utils/ddev.js");
+      rmSync(root, { recursive: true, force: true });
+    });
+
+    it("prints the state as JSON", async () => {
+      const db = await import("../../src/agent/utils/db.js");
+      db.initDb(dbPath);
+      db.setProjectStatus("app", "stopped");
+      db.closeDb();
+
+      const { out, err } = await run(["status", "--config", config, "--json"]);
+
+      expect(err).toEqual([]);
+      const status = JSON.parse(out.join("\n")) as { projects: unknown[] };
+      expect(status.projects).toEqual([
+        expect.objectContaining({ name: "app", dbStatus: "stopped", ddevStatus: "running", drift: true }),
+      ]);
+    });
+
+    it("prints the state as a table", async () => {
+      const db = await import("../../src/agent/utils/db.js");
+      db.initDb(dbPath);
+      db.closeDb();
+
+      const { out } = await run(["status", "--config", config]);
+
+      expect(out.join("\n")).toContain("1 project, 1 with drift");
+    });
+
+    it("refuses a missing database instead of creating it", async () => {
+      const { err } = await run(["status", "--config", config]);
+
+      expect(err).toEqual([`Error: ${dbPath} does not exist`]);
+      expect(process.exitCode).toBe(1);
+      expect(existsSync(dbPath)).toBe(false);
+    });
+
+    it("refuses to run as root", async () => {
+      vi.spyOn(process, "getuid").mockReturnValue(0);
+
+      const { err } = await run(["status", "--config", config]);
+
+      // process.exit is mocked, so the command goes on after the error
+      expect(err[0]).toBe("Error: run ppreview agent status as the ddev user, not root");
+      expect(process.exit).toHaveBeenCalledWith(1);
+    });
+  });
 });
