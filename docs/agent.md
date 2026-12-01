@@ -11,7 +11,7 @@ The server side of [ppreview](https://github.com/weareikko/ppreview): auth, scal
 - **Backups on removal** — Dump the database and archive the upload directories before a project is removed
 - **Scheduled removal** — Remove a project after a delay; a new deploy cancels it
 - **Running limit** — `max_running_projects` stops the least recently used projects
-- **State as JSON** — `ppreview agent status --json` shows each project in the agent database and in DDEV, and the difference between the two
+- **State as JSON** — `ppreview agent status --json` shows each project in the agent database and in DDEV, and the difference between the two. `ppreview agent export` writes the full state as files
 
 ## Installation
 
@@ -151,6 +151,74 @@ Drift can be transient. The command reads `ddev list` first and the database aft
 | `projects[].destroyAt` | string or `null` | Date of the scheduled removal, ISO 8601 in UTC. `null` when no removal is scheduled |
 | `projects[].drift` | boolean | `true` when the database status and the DDEV status disagree, or when `stale` is `true`. See the table above. Can be transient |
 | `projects[].stale` | boolean | `true` when `dbStatus` is `starting` or `destroying` and the process that set it is gone |
+
+### `ppreview agent export`
+
+Write the state of the agent as files, for a script or an AI agent that reads all of it. Run it as the `ddev` user. The command refuses to run as root, because DDEV does not run as root. It is a command only: the agent has no HTTP endpoint for the export.
+
+```bash
+ppreview agent export --dir /var/lib/ppreview/export
+# the access logs of the last 30 days (the agent keeps them 30 days)
+ppreview agent export --dir /var/lib/ppreview/export --since 30d
+```
+
+| Option | Description | Default |
+|--------|-------------|---------|
+| `-c`, `--config` | Path to the config file | first of `/etc/ppreview/config.toml`, `./config.toml`, `./ppreview.toml` |
+| `--dir` | Directory of the files. Required. The command creates it when it does not exist | - |
+| `--since` | Export the access logs of this last period. Days, hours, minutes and seconds, in this order and without spaces: `7d`, `1d12h`, `90m` | `7d` |
+
+The command writes these files to `--dir`. It replaces the files of an earlier export:
+
+| File | Content |
+|---|---|
+| `projects.json` | The output of `ppreview agent status --json`. See [Status JSON format](#status-json-format) |
+| `scheduled-destroys.json` | The scheduled removals, soonest first |
+| `access-logs.ndjson` | The access logs from `--since`, oldest first, one JSON object on each line. An empty file when there is no log |
+
+The access logs contain IP addresses. The command gives the files the mode `600`, and a directory that it creates the mode `700`. It reads the database and does not change it. It exits with an error and writes no file when the database does not exist or when `ddev list` fails.
+
+These formats are a public contract, as the [Status JSON format](#status-json-format) is: a new version can add fields, but it does not rename or remove a field before the next major version.
+
+`scheduled-destroys.json`:
+
+```json
+{
+  "generatedAt": "2026-12-01T10:00:00.000Z",
+  "scheduledDestroys": [
+    {
+      "name": "preview-42--my-app",
+      "destroyAt": "2026-12-03T10:00:00.000Z",
+      "backup": true,
+      "timeoutMs": null,
+      "removing": false
+    }
+  ]
+}
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `generatedAt` | string | Date of the read, ISO 8601 in UTC |
+| `scheduledDestroys[].name` | string | DDEV project name |
+| `scheduledDestroys[].destroyAt` | string | Date of the removal, ISO 8601 in UTC |
+| `scheduledDestroys[].backup` | boolean | `true` when the removal backs up the project first (`--backup`) |
+| `scheduledDestroys[].timeoutMs` | number or `null` | Time limit of the backup in milliseconds (`--timeout`). `null` for the default |
+| `scheduledDestroys[].removing` | boolean | `true` when the removal has started. A cancel is then too late |
+
+A line of `access-logs.ndjson`:
+
+```json
+{"project":"preview-42--my-app","timestamp":"2026-12-01T09:12:44.000Z","ip":"203.0.113.7","userAgent":"Mozilla/5.0","path":"/"}
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `project` | string | DDEV project name |
+| `timestamp` | string | Date of the request, ISO 8601 in UTC |
+| `ip` | string | Client IP address, as the agent found it (see `trusted_proxy_hops`) |
+| `userAgent` | string | `User-Agent` header of the request |
+| `path` | string | Path of the request |
 
 ### `ppreview agent version` / `ppreview agent help`
 

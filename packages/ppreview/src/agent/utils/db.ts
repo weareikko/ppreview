@@ -522,6 +522,21 @@ export function getAccessLogs(project: string, limit = 100): AccessLog[] {
 }
 
 /**
+ * Iterate the access logs of all projects from `since` (epoch milliseconds),
+ * oldest first, one row at a time: the table can be too large to hold.
+ */
+export function iterateAccessLogsSince(since: number): Iterable<AccessLog> {
+  const database = getDb();
+  const stmt = database.prepare(`
+    SELECT id, project, timestamp, ip, user_agent as userAgent, path
+    FROM access_logs
+    WHERE timestamp >= ?
+    ORDER BY timestamp, id
+  `);
+  return stmt.iterate(since) as unknown as Iterable<AccessLog>;
+}
+
+/**
  * Clean old access logs (older than given days)
  */
 export function cleanOldLogs(days: number, now: Clock = systemClock): number {

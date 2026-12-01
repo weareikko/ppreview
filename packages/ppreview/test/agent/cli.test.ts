@@ -183,6 +183,33 @@ describe("ppreview agent", () => {
       expect(existsSync(dbPath)).toBe(false);
     });
 
+    it("exports the state to a directory", async () => {
+      const db = await import("../../src/agent/utils/db.js");
+      db.initDb(dbPath);
+      db.closeDb();
+      const dir = join(root, "export");
+
+      const { out, err } = await run(["export", "--config", config, "--dir", dir]);
+
+      expect(err).toEqual([]);
+      expect(out[0]).toMatch(new RegExp(`^Wrote 1 project, 0 scheduled removals and 0 access logs since .+ to ${dir}$`));
+      expect(existsSync(join(dir, "access-logs.ndjson"))).toBe(true);
+    });
+
+    it("requires --dir for an export", async () => {
+      const { err } = await run(["export", "--config", config]);
+
+      expect(err[0]).toBe("Error: --dir is required");
+      expect(process.exit).toHaveBeenCalledWith(1);
+    });
+
+    it("refuses an export with a bad --since", async () => {
+      const { err } = await run(["export", "--config", config, "--dir", root, "--since", "1w"]);
+
+      expect(err[0]).toBe('Error: invalid --since "1w". Expected a duration such as 7d, 1d12h or 90m');
+      expect(process.exit).toHaveBeenCalledWith(1);
+    });
+
     it("refuses to run as root", async () => {
       vi.spyOn(process, "getuid").mockReturnValue(0);
 

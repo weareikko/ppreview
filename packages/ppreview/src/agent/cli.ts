@@ -12,6 +12,7 @@ import { startBackupSweepScheduler } from "./tasks/backup.js";
 import { startProjectForDeploy } from "./tasks/start-project.js";
 import { startAccessLogSweepScheduler } from "./tasks/access-logs.js";
 import { formatStatusTable, openExistingDb, readAgentStatus } from "./tasks/status.js";
+import { DEFAULT_SINCE, exportAgentState, parseSince } from "./tasks/export.js";
 import { setup, audit } from "./setup/index.js";
 import { isRoot, setDryRun } from "./setup/steps.js";
 import { listMigrations } from "./setup/migrations/index.js";
@@ -40,6 +41,8 @@ Commands:
                           safe from the idle sweep while it starts
   status                  Show each project: status in the agent database and in DDEV,
                           last access, scheduled removal, drift between the two statuses
+  export --dir <dir>      Write the state as files: projects.json,
+                          scheduled-destroys.json, access-logs.ndjson
   skill                   Print the agent skill (SKILL.md) of this version
   version                 Show version (also -v, --version)
   help                    Show this help (also -h, --help)
@@ -86,6 +89,13 @@ Status options:
                           ./config.toml, ./ppreview.toml)
   --json                  Print the state as JSON (format: docs/agent.md)
 
+Export options:
+  -c, --config <path>     Path to config file (default: first of /etc/ppreview/config.toml,
+                          ./config.toml, ./ppreview.toml)
+  --dir <dir>             Directory of the files (required). Created when it does not exist
+  --since <duration>      Export the access logs of this last period: days, hours,
+                          minutes, seconds (7d, 1d12h, 90m). Default: 7d
+
 Upgrade/update options:
   --dry-run               Show what would be done without making changes
   --list                  List all migrations and their status (no install or restart)
@@ -130,6 +140,10 @@ Examples:
   # Show the state of the projects (as the ddev user, never as root)
   ppreview agent status
   ppreview agent status --json
+
+  # Write the state as files (as the ddev user, never as root)
+  ppreview agent export --dir /var/lib/ppreview/export
+  ppreview agent export --dir /var/lib/ppreview/export --since 30d
 `;
 
 function printHelp(): void {
@@ -293,6 +307,48 @@ async function runStatus(values: Record<string, unknown>): Promise<void> {
     openExistingDb(config.dbPath);
     const status = await readAgentStatus();
     console.log(values.json ? JSON.stringify(status, null, 2) : formatStatusTable(status));
+  } catch (error) {
+    console.error(`Error: ${(error as Error).message}`);
+    process.exitCode = 1;
+  } finally {
+    closeDb();
+  }
+}
+
+/**
+ * Write the state of the agent as files. Runs as the ddev user, like status.
+ */
+async function runExport(values: Record<string, unknown>): Promise<void> {
+  if (isRoot()) {
+    console.error("Error: run ppreview agent export as the ddev user, not root");
+    process.exit(1);
+  }
+
+  const dir = values.dir as string | undefined;
+
+  if (!dir) {
+    console.error("Error: --dir is required");
+    console.error("Example: ppreview agent export --dir /var/lib/ppreview/export");
+    process.exit(1);
+  }
+
+  const since = (values.since as string | undefined) ?? DEFAULT_SINCE;
+  const sinceMs = parseSince(since);
+
+  if (sinceMs === undefined) {
+    console.error(`Error: invalid --since "${since}". Expected a duration such as 7d, 1d12h or 90m`);
+    process.exit(1);
+  }
+
+  try {
+    const config = loadDestroyConfig(values.config as string | undefined);
+    openExistingDb(config.dbPath);
+    const result = await exportAgentState(dir, sinceMs);
+    const count = (n: number, noun: string): string => `${n} ${noun}${n === 1 ? "" : "s"}`;
+    console.log(
+      `Wrote ${count(result.projects, "project")}, ${count(result.scheduledDestroys, "scheduled removal")} ` +
+        `and ${count(result.accessLogs, "access log")} since ${result.since} to ${dir}`,
+    );
   } catch (error) {
     console.error(`Error: ${(error as Error).message}`);
     process.exitCode = 1;
@@ -498,6 +554,10 @@ export async function runAgent(args: string[]): Promise<void> {
 
       // Status options
       json: { type: "boolean" },
+
+      // Export options
+      dir: { type: "string" },
+      since: { type: "string" },
     },
   });
 
@@ -560,6 +620,10 @@ export async function runAgent(args: string[]): Promise<void> {
 
     case "status":
       await runStatus(values);
+      break;
+
+    case "export":
+      await runExport(values);
       break;
 
     default:

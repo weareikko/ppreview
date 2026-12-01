@@ -1,6 +1,6 @@
 ---
 name: ppreview-agent
-description: Operate a ppreview server with `ppreview agent` (npm package ppreview), the agent that runs next to DDEV and Traefik. Covers setup flags, the ppreview-agent systemd service and its logs, upgrade and migrations, audit, status (--json, drift between the agent database and DDEV), destroy (--backup, --timeout, --delay, --cancel, --list), start-project, the keys of /etc/ppreview/config.toml (auth, idle timeout, max_running_projects, [backup], [tls]) and the per-project .ddev/config.ppreview.yaml. Use when you install, configure, upgrade, debug or clean up a server that hosts DDEV previews deployed with ppreview, or when you edit its config.toml.
+description: Operate a ppreview server with `ppreview agent` (npm package ppreview), the agent that runs next to DDEV and Traefik. Covers setup flags, the ppreview-agent systemd service and its logs, upgrade and migrations, audit, status (--json, drift between the agent database and DDEV), export (--dir, --since), destroy (--backup, --timeout, --delay, --cancel, --list), start-project, the keys of /etc/ppreview/config.toml (auth, idle timeout, max_running_projects, [backup], [tls]) and the per-project .ddev/config.ppreview.yaml. Use when you install, configure, upgrade, debug or clean up a server that hosts DDEV previews deployed with ppreview, or when you edit its config.toml.
 license: MIT
 ---
 
@@ -30,7 +30,7 @@ This file can be older or newer than the agent on the server. `ppreview agent sk
 Which user runs which command:
 
 - As root (or with `sudo`): `setup`, `upgrade`, `audit`, edits of `config.toml`, `systemctl`. The `ddev` user has no general sudo.
-- As `ddev`: `status`, `destroy` and `start-project`. They refuse to run as root, because DDEV does not run as root and root could leave files in the database directory that the service cannot write.
+- As `ddev`: `status`, `export`, `destroy` and `start-project`. They refuse to run as root, because DDEV does not run as root and root could leave files in the database directory that the service cannot write.
 - As any user: `upgrade --list`, `version`, `help`, `skill`.
 
 ## Service and logs
@@ -118,6 +118,21 @@ ppreview agent status --json   # the same state as JSON
 - Use the JSON output in scripts, not the SQLite database: the JSON format is a public contract (fields are added, never renamed or removed before a major version), the database schema is not.
 
 JSON shape: `{ "generatedAt": ISO date, "projects": [{ "name", "dbStatus" (or null), "ddevStatus" (or null), "lastAccess" (ISO date of the last request, or of the first record of the project, or null), "destroyAt" (ISO date or null), "drift" (boolean), "stale" (boolean) }] }`. See "Status JSON format" in `docs/agent.md`.
+
+## `ppreview agent export`
+
+Run it as `ddev`. It writes the full state as files, to read all of it at once.
+
+```bash
+ppreview agent export --dir /var/lib/ppreview/export             # access logs of the last 7 days
+ppreview agent export --dir /var/lib/ppreview/export --since 30d # all logs: the agent keeps 30 days
+```
+
+- `projects.json`: the output of `status --json`.
+- `scheduled-destroys.json`: `{ "generatedAt", "scheduledDestroys": [{ "name", "destroyAt" (ISO date), "backup", "timeoutMs" (or null), "removing" }] }`, soonest first.
+- `access-logs.ndjson`: one `{ "project", "timestamp" (ISO date), "ip", "userAgent", "path" }` on each line, oldest first, from `--since` (default `7d`; days, hours, minutes, seconds in this order: `7d`, `1d12h`, `90m`).
+- Files have mode `600`, a new directory mode `700`: the logs hold IP addresses. An export replaces the files of the earlier one. There is no HTTP endpoint for the export.
+- These formats are a public contract, like the status JSON.
 
 ## `ppreview agent destroy`
 
@@ -263,7 +278,7 @@ idle_timeout: never  # or a duration such as 2h
 | Preview stays on the waiting page | `ddev list`, then `ddev start` in the project directory to see the DDEV error. Check `max_running_projects` and the journal |
 | A deploy fails in `git fetch` with `getaddrinfo() thread failed to start`, or in `mkcert` with `failed to create new OS thread` | The `ddev` user is at its `nproc` limit (`/etc/security/limits.d/ppreview.conf`). Run `sudo ppreview agent audit` (`ddev threads` check) and `ddev list`. Stop projects, or set `max_running_projects` |
 | Project stops too soon | Raise `idle_timeout`, or set `idle_timeout: never` in the project |
-| `cannot read ... (EACCES): connect as the ddev user` | Run `destroy` and `status` as `ddev`, not as another user |
+| `cannot read ... (EACCES): connect as the ddev user` | Run `destroy`, `status` and `export` as `ddev`, not as another user |
 | `Refusing to remove ...: it is not inside the projects directory` | Set `projects_dir` to the directory that `ppreview deploy` uses |
 | `The backup timed out ...` | Run again with a larger `--timeout`, for example `1h` |
 | `Cannot write to the backup directory` | Put `[backup] dir` in `/var/backups/ppreview`, `/home/ddev` (not `projects_dir`) or `/var/lib/ppreview`, owned by `ddev` |
