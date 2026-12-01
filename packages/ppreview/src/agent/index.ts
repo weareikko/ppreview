@@ -51,6 +51,7 @@ export {
   getDb,
   closeDb,
   updateProjectAccess,
+  markProjectRunning,
   getProject,
   setProjectStatus,
   deleteProject,

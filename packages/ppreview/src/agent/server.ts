@@ -243,12 +243,16 @@ export async function handleErrors(
 /**
  * Stop projects until the running ones fit under `max`, before the waiting
  * page starts a project. A project's own config says whether it never stops.
+ * Without a limit, it does not ask DDEV: the idle sweep keeps the database in
+ * line with DDEV.
  */
-export function makeRoomUnderLimit(
+export async function makeRoomUnderLimit(
   max: number,
   projectConfigs: Map<string, ProjectConfig>,
   run: DdevRunner = nodeDdevRunner,
 ): Promise<string[]> {
+  if (max <= 0) return [];
+
   return enforceRunningLimit(
     {
       max,

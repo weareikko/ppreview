@@ -74,7 +74,9 @@ From 0.1.43 to 0.1.52, setup and migration `0014__unattended_upgrades_docker_ori
 
 ### `ppreview agent audit`
 
-Check the security state of the server: SSH, firewall, Fail2ban, automatic updates, a simulated `unattended-upgrade` run, the agent service, Docker, disk usage, the permissions of the config, the owner of the projects directory and, with a `[tls]` section, the wildcard certificate and the permissions of its credentials. The command exits with code 1 when a check fails. Run it as root: `ufw status`, `unattended-upgrade` and the files under `/var/lib/docker` need root.
+Check the security state of the server: SSH, firewall, Fail2ban, automatic updates, a simulated `unattended-upgrade` run, the agent service, Docker, disk usage, the threads of the `ddev` user against its `nproc` limit, the permissions of the config, the owner of the projects directory and, with a `[tls]` section, the wildcard certificate and the permissions of its credentials. The command exits with code 1 when a check fails. Run it as root: `ufw status`, `unattended-upgrade` and the files under `/var/lib/docker` need root.
+
+The containers of all projects run as the `ddev` user, so their threads count against one `nproc` limit (setup writes `4096` in `/etc/security/limits.d/ppreview.conf`). At the limit, a deploy fails in `git fetch` (`getaddrinfo() thread failed to start`) or in `mkcert` (`failed to create new OS thread`). The `ddev threads` check warns above 75% of the limit and fails above 90%.
 
 The simulated run is `unattended-upgrade --dry-run --verbose`. It downloads the pending updates but installs nothing. The check fails when the run cannot parse its config or stops with a Python traceback.
 
@@ -315,12 +317,16 @@ idle_timeout: never
 - `auth_policy` replaces only `default_policy`. The global `allowed_ips` and a matching `[[auth.rules]]` still apply first.
 - The agent reads `auth_policy` when it starts and when DDEV's `project_list.yaml` changes. After you change it, restart the agent: `sudo systemctl restart ppreview-agent`.
 
+## Scale-to-zero
+
+Every `idle_check_interval`, the idle sweep stops each running project that had no request for its `idle_timeout`. At each sweep, the agent also compares `ddev list` with its database. A project that DDEV shows up (`running`, `starting` or `unhealthy`) while the database says `stopped`, or has no row for it, started outside the agent, for example with `ppreview deploy`. The agent sets it to `running` with a last access of now, and logs `Set <name> to running`. A later sweep stops it after its idle timeout, also when `max_running_projects` is `0`. A project that the database says runs while DDEV shows it down gets the status `stopped`. A project that the agent is starting or removing keeps its status. Servers deployed before this change need no migration: the next sweep corrects their database.
+
 ## Running project limit
 
 `max_running_projects` limits how many projects run at the same time, so that a burst of traffic on many previews does not use all the memory of the server. Unset or `0` means no limit.
 
 - Before the waiting page starts a stopped project, the agent counts the running projects: the projects that `ddev list` shows up, and the projects the agent is starting. The project to start is one of them. Over the limit, it stops the running projects with the oldest access first. When many previews start at the same time, each start frees its own slot.
-- `ppreview deploy` runs `ddev start` without the agent. The idle sweep (every `idle_check_interval`) stops the projects with the oldest access until the server is back under the limit. A project that a deploy started counts as accessed when the sweep first sees it, so it is not the first one stopped.
+- `ppreview deploy` runs `ddev start` without the agent. The idle sweep (every `idle_check_interval`) stops the projects with the oldest access until the server is back under the limit. A project that a deploy started counts as accessed when the sweep first sees it (see [Scale-to-zero](#scale-to-zero)), so it is not the first one stopped.
 - Projects with `idle_timeout: never` are never stopped by this rule. When no other project can be stopped, the agent starts the project anyway and logs a warning.
 - A project that `ppreview agent destroy` is removing (also from a scheduled removal) is never stopped by this rule or by the idle sweep: its backup starts the project, and a stop would fail the backup. It still counts as running.
 - A start that the agent service did not finish (the service restarted during `ddev start`) does not keep its slot: when the service starts again, it sets the project back to `running`, and the idle sweep checks it against DDEV.

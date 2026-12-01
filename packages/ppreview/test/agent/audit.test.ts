@@ -5,6 +5,7 @@ import {
   auditServices,
   auditUnattendedUpgrades,
   auditDocker,
+  auditDdevThreads,
   auditPermissions,
   auditWildcardTls,
   printAuditResults,
@@ -229,6 +230,35 @@ describe("auditDocker", () => {
 
   it("fails Docker when the daemon is down", () => {
     expect(status(auditDocker(createFakeIo()), "Docker")).toBe("fail");
+  });
+});
+
+describe("auditDdevThreads", () => {
+  const limits = {
+    "/etc/security/limits.d/ppreview.conf": "ddev soft nproc 4096\nddev hard nproc 4096\n",
+  };
+
+  /** The check for this many threads of the ddev user. */
+  function check(threads: string): AuditCheck | undefined {
+    const io = createFakeIo({ files: limits, output: { "ps -L -u ddev": threads } });
+    return find(auditDdevThreads(io), "ddev threads");
+  }
+
+  it("checks nothing without the limits file", () => {
+    expect(auditDdevThreads(createFakeIo({ output: { "ps -L": "4000" } }))).toEqual([]);
+  });
+
+  it("passes well under the nproc limit", () => {
+    expect(check("1200")).toMatchObject({
+      status: "pass",
+      message: "1200 threads of the ddev user, nproc limit 4096",
+      fix: undefined,
+    });
+  });
+
+  it("warns past 75% of the limit and fails past 90%", () => {
+    expect(check("3200")).toMatchObject({ status: "warn", fix: expect.stringContaining("max_running_projects") });
+    expect(check("4000")?.status).toBe("fail");
   });
 });
 

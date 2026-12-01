@@ -225,6 +225,41 @@ export function auditDocker(io: SetupIo = nodeIo): AuditCheck[] {
   return checks;
 }
 
+/** Where setup writes the limits of the ddev user. */
+const LIMITS_FILE = "/etc/security/limits.d/ppreview.conf";
+
+/**
+ * Audit the threads of the ddev user against its nproc limit.
+ *
+ * The containers of every project run as the ddev user, so all their
+ * threads count against one limit. At the limit, a deploy fails in
+ * `git fetch` or `mkcert` with errors about threads. Checks nothing without
+ * the limits file or an nproc line in it.
+ */
+export function auditDdevThreads(io: SetupIo = nodeIo): AuditCheck[] {
+  const limit = Number(/^ddev\s+hard\s+nproc\s+(\d+)/m.exec(readOrEmpty(LIMITS_FILE, io))?.[1]);
+
+  if (!limit) {
+    return [];
+  }
+
+  // One line per thread of the user's processes
+  const threads = parseInt(io.execSilent("ps -L -u ddev --no-headers | wc -l"), 10) || 0;
+  const usage = threads / limit;
+
+  return [
+    {
+      name: "ddev threads",
+      status: usage > 0.9 ? "fail" : usage > 0.75 ? "warn" : "pass",
+      message: `${threads} threads of the ddev user, nproc limit ${limit}`,
+      fix:
+        usage > 0.75
+          ? `Stop projects, set max_running_projects in /etc/ppreview/config.toml, or raise nproc in ${LIMITS_FILE}`
+          : undefined,
+    },
+  ];
+}
+
 /**
  * Audit file permissions
  */
@@ -388,6 +423,7 @@ export function runAudit(io: SetupIo = nodeIo, config: AgentConfig = loadConfig(
     ...auditServices(io),
     ...auditUnattendedUpgrades(io),
     ...auditDocker(io),
+    ...auditDdevThreads(io),
     ...auditPermissions(io),
     ...auditWildcardTls(config, io),
   ];

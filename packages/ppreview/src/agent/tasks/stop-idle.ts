@@ -27,8 +27,11 @@ import type { AgentConfig } from "../types.js";
  * left up for good. Before that, the records of projects that DDEV no longer
  * lists are deleted, so the sweep does not ask DDEV about them.
  *
- * Then brings the server back under max_running_projects: a deploy runs
- * `ddev start` without asking the agent, so only the sweep sees it.
+ * Then brings the database in line with `ddev list`, and the server back
+ * under max_running_projects: a deploy runs `ddev start` without asking the
+ * agent, so only the sweep sees it. A project that a deploy started is
+ * recorded as running and accessed now, so a later sweep stops it after its
+ * idle timeout, also without max_running_projects.
  */
 export async function stopIdleProjects(
   config: AgentConfig,

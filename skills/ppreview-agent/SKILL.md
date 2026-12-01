@@ -97,7 +97,7 @@ Steps: install the latest `ppreview` from npm when it is newer, run the pending 
 sudo ppreview agent audit
 ```
 
-Run it as root. `ufw status` and the files under `/var/lib/docker` need root, so as another user the firewall and wildcard certificate checks fail. It checks SSH, the firewall, Fail2ban, automatic updates, the agent service, Docker, disk usage, the permissions of the config, the owner of the projects directory and, with a `[tls]` section, the wildcard certificate and the permissions of its credentials. It exits with code 1 when a check fails, and each failed check prints a fix.
+Run it as root. `ufw status` and the files under `/var/lib/docker` need root, so as another user the firewall and wildcard certificate checks fail. It checks SSH, the firewall, Fail2ban, automatic updates, the agent service, Docker, disk usage, the threads of the `ddev` user against its `nproc` limit (`ddev threads`: warn above 75%, fail above 90%), the permissions of the config, the owner of the projects directory and, with a `[tls]` section, the wildcard certificate and the permissions of its credentials. It exits with code 1 when a check fails, and each failed check prints a fix.
 
 The `Update run` check runs `unattended-upgrade --dry-run --verbose`, which downloads the pending updates but installs nothing. It fails when the run cannot parse `/etc/apt/apt.conf.d/50unattended-upgrades` or stops with a Python traceback. As another user than root, it only warns.
 
@@ -204,6 +204,7 @@ Validation errors that stop `start` and `destroy`: `tld is required`, `port must
 
 - Before the waiting page starts a stopped project, the agent counts the running projects and the projects it is starting. Over the limit, it stops the projects with the oldest access first.
 - `ppreview deploy` starts projects without the agent. The idle sweep then stops the projects with the oldest access until the server is under the limit.
+- At each idle sweep, a project that `ddev list` shows up while the database says `stopped` (or has no row) gets the status `running` and a last access of now (log: `Set <name> to running`). The sweep then stops it after `idle_timeout`, also without `max_running_projects`. A project that the agent is starting or removing keeps its status.
 - Projects with `idle_timeout: never` are never stopped by this rule. If no other project can stop, the agent starts the project anyway and logs a warning.
 - A project that `destroy` is removing is never stopped by this rule or by the idle sweep.
 
@@ -228,6 +229,7 @@ idle_timeout: never  # or a duration such as 2h
 | `allowed_ips` does not match | `trusted_proxy_hops` is wrong. Use `2` behind a CDN |
 | Every preview is down after a reboot, even the waiting page | `docker ps -a --filter name=ddev-router`. An older server has no restart policy on the router: run `ddev start` on one project, then `sudo ppreview agent upgrade` (migration `0023__router_restart_policy`). Then `docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' ddev-router` prints `unless-stopped` |
 | Preview stays on the waiting page | `ddev list`, then `ddev start` in the project directory to see the DDEV error. Check `max_running_projects` and the journal |
+| A deploy fails in `git fetch` with `getaddrinfo() thread failed to start`, or in `mkcert` with `failed to create new OS thread` | The `ddev` user is at its `nproc` limit (`/etc/security/limits.d/ppreview.conf`). Run `sudo ppreview agent audit` (`ddev threads` check) and `ddev list`. Stop projects, or set `max_running_projects` |
 | Project stops too soon | Raise `idle_timeout`, or set `idle_timeout: never` in the project |
 | `cannot read ... (EACCES): connect as the ddev user` | Run `destroy` as `ddev`, not as another user |
 | `Refusing to remove ...: it is not inside the projects directory` | Set `projects_dir` to the directory that `ppreview deploy` uses |

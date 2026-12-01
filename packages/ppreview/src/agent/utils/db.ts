@@ -115,6 +115,28 @@ export function updateProjectAccess(name: string, now: Clock = systemClock): voi
 }
 
 /**
+ * Record as running, and accessed now, a project that has no row or the
+ * status "stopped". Returns whether the row changed.
+ *
+ * For a project that DDEV shows up while the database does not know it
+ * runs: a deploy started it. One statement, so a busy status ("starting",
+ * "destroying") that another process sets meanwhile stays.
+ */
+export function markProjectRunning(name: string, now: Clock = systemClock): boolean {
+  const database = getDb();
+  const stmt = database.prepare(`
+    INSERT INTO projects (name, last_access, status)
+    VALUES (?, ?, 'running')
+    ON CONFLICT(name) DO UPDATE SET
+      last_access = excluded.last_access,
+      status = 'running',
+      status_pid = NULL
+    WHERE projects.status = 'stopped'
+  `);
+  return Number(stmt.run(name, now()).changes) > 0;
+}
+
+/**
  * Get project record
  */
 export function getProject(name: string): ProjectRecord | undefined {
