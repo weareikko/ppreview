@@ -65,7 +65,7 @@ export interface RunningLimitOptions {
 }
 
 /** DDEV states where the project's containers are up and use memory. */
-function isUp(project: DdevProject): boolean {
+export function isUp(project: Pick<DdevProject, "status">): boolean {
   return (
     project.status === "running" ||
     project.status === "starting" ||

@@ -112,11 +112,12 @@ ppreview agent status          # table: NAME, DB, DDEV, LAST ACCESS, REMOVAL, DR
 ppreview agent status --json   # the same state as JSON
 ```
 
-- It reads the database and changes nothing. A missing database is an error (`<db_path> does not exist`). A failed `ddev list` is an error too.
-- `drift` is `true` when the database and DDEV disagree: `running` in the database and not up in DDEV, `stopped` in the database and up in DDEV, a row for a project that DDEV does not list, or no row for a project that DDEV shows up. `starting` and `destroying` never have drift. Up means `running`, `starting` or `unhealthy`.
+- It opens the database read-only and changes nothing. A missing database is an error (`<db_path> does not exist`). A failed `ddev list` is an error too.
+- `drift` is `true` when the database and DDEV disagree: `running` in the database and not up in DDEV, `stopped` in the database and up in DDEV, a row for a project that DDEV does not list, or no row for a project that DDEV shows up. `starting` and `destroying` have drift only when they are stale: the process that set them is gone (`stale: true`, `stale` in the DRIFT column). The service sets a stale status back to `running` at its next idle check. Up means `running`, `starting` or `unhealthy`.
+- Drift can be transient: the command reads `ddev list` and the database at different times. Run it again before you act on a drift.
 - Use the JSON output in scripts, not the SQLite database: the JSON format is a public contract (fields are added, never renamed or removed before a major version), the database schema is not.
 
-JSON shape: `{ "generatedAt": ISO date, "projects": [{ "name", "dbStatus" (or null), "ddevStatus" (or null), "lastAccess" (ISO date or null), "destroyAt" (ISO date or null), "drift" (boolean) }] }`. See "Status JSON format" in `docs/agent.md`.
+JSON shape: `{ "generatedAt": ISO date, "projects": [{ "name", "dbStatus" (or null), "ddevStatus" (or null), "lastAccess" (ISO date of the last request, or of the first record of the project, or null), "destroyAt" (ISO date or null), "drift" (boolean), "stale" (boolean) }] }`. See "Status JSON format" in `docs/agent.md`.
 
 ## `ppreview agent destroy`
 

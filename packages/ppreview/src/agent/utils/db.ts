@@ -82,6 +82,16 @@ function addColumn(database: DatabaseSync, table: string, column: string): void 
 }
 
 /**
+ * Open the database read-only, for a command that only reads it. It creates
+ * nothing and changes no schema: a missing file is an error. It reads a WAL
+ * database while the service writes to it.
+ */
+export function openReadOnlyDb(dbPath: string): DatabaseSync {
+  db = new DatabaseSync(dbPath, { readOnly: true, timeout: BUSY_TIMEOUT_MS });
+  return db;
+}
+
+/**
  * Get the database instance
  */
 export function getDb(): DatabaseSync {
@@ -148,14 +158,15 @@ export function getProject(name: string): ProjectRecord | undefined {
 }
 
 /**
- * Get every project record, by name
+ * Get every project record, by name, with the id of the process that set a
+ * busy status (null for the other statuses)
  */
-export function getProjects(): ProjectRecord[] {
+export function getProjects(): (ProjectRecord & { statusPid: number | null })[] {
   const database = getDb();
   const stmt = database.prepare(
-    "SELECT name, last_access as lastAccess, status FROM projects ORDER BY name",
+    "SELECT name, last_access as lastAccess, status, status_pid as statusPid FROM projects ORDER BY name",
   );
-  return stmt.all() as unknown as ProjectRecord[];
+  return stmt.all() as unknown as (ProjectRecord & { statusPid: number | null })[];
 }
 
 /**

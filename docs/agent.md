@@ -102,7 +102,7 @@ ppreview agent status --json
 | `-c`, `--config` | Path to the config file | first of `/etc/ppreview/config.toml`, `./config.toml`, `./ppreview.toml` |
 | `--json` | Print the state as JSON. See [Status JSON format](#status-json-format) | `false` |
 
-The command shows the projects of the agent database, of `ddev list` and of the scheduled removals, sorted by name. It reads the database and does not change it. It does not create a missing database: it exits with the error `<db_path> does not exist`. It also exits with an error when `ddev list` fails, because it cannot compare the two statuses without DDEV.
+The command shows the projects of the agent database, of `ddev list` and of the scheduled removals, sorted by name. It opens the database read-only and does not change it. It does not create a missing database: it exits with the error `<db_path> does not exist`. It also exits with an error when `ddev list` fails, because it cannot compare the two statuses without DDEV.
 
 The agent database and DDEV can disagree. For example, `ppreview deploy` starts a project with `ddev start` without the agent, and the agent database can keep the status `stopped`. The `DRIFT` column (`drift` in JSON) shows these projects. A project has drift when:
 
@@ -111,9 +111,13 @@ The agent database and DDEV can disagree. For example, `ppreview deploy` starts 
 | `running` | not `running`, `starting` or `unhealthy`, or DDEV does not list the project | yes |
 | `stopped` | `running`, `starting` or `unhealthy`, or DDEV does not list the project | yes |
 | no row | `running`, `starting` or `unhealthy` | yes |
-| `starting` or `destroying` | any | no: a process works on the project |
+| `starting` or `destroying` | any | no while the process that set the status lives. Yes when this process is gone: the status is stale |
 
 A project that has never had a request has no row in the database. When DDEV shows it stopped, it has no drift.
+
+A `starting` or `destroying` status is stale when the process that set it is gone, for example after a cancelled CI job. The `DRIFT` column then shows `stale`, and in JSON `stale` and `drift` are `true`. The service sets a stale status back to `running` at its next idle check. The command does not.
+
+Drift can be transient. The command reads `ddev list` first and the database after, so a start or a stop between the two reads can show drift for a moment. Run the command again before you act on one drift result.
 
 #### Status JSON format
 
@@ -129,7 +133,8 @@ A project that has never had a request has no row in the database. When DDEV sho
       "ddevStatus": "running",
       "lastAccess": "2026-12-01T09:12:44.000Z",
       "destroyAt": null,
-      "drift": true
+      "drift": true,
+      "stale": false
     }
   ]
 }
@@ -142,9 +147,10 @@ A project that has never had a request has no row in the database. When DDEV sho
 | `projects[].name` | string | DDEV project name |
 | `projects[].dbStatus` | string or `null` | Status in the agent database: `running`, `stopped`, `starting` or `destroying`. `null` when the database has no row for the project |
 | `projects[].ddevStatus` | string or `null` | Status from `ddev list`, for example `running`, `stopped`, `paused` or `unhealthy`. `null` when DDEV does not list the project |
-| `projects[].lastAccess` | string or `null` | Date of the last request through the agent, ISO 8601 in UTC. `null` when the database has no row for the project |
+| `projects[].lastAccess` | string or `null` | Date of the last request through the agent, or the time the agent first recorded the project, ISO 8601 in UTC. `null` when the database has no row for the project |
 | `projects[].destroyAt` | string or `null` | Date of the scheduled removal, ISO 8601 in UTC. `null` when no removal is scheduled |
-| `projects[].drift` | boolean | `true` when the database status and the DDEV status disagree. See the table above |
+| `projects[].drift` | boolean | `true` when the database status and the DDEV status disagree, or when `stale` is `true`. See the table above. Can be transient |
+| `projects[].stale` | boolean | `true` when `dbStatus` is `starting` or `destroying` and the process that set it is gone |
 
 ### `ppreview agent version` / `ppreview agent help`
 

@@ -1,7 +1,15 @@
 import { existsSync } from "node:fs";
-import { getProjects, getScheduledDestroys, systemClock, type Clock } from "../utils/db.js";
+import {
+  getProjects,
+  getScheduledDestroys,
+  isProcessAlive,
+  openReadOnlyDb,
+  systemClock,
+  type Clock,
+} from "../utils/db.js";
 import { listDdevProjects, nodeDdevRunner, type DdevRunner } from "../utils/ddev.js";
 import { openDestroyDb } from "./destroy-project.js";
+import { isUp } from "./running-limit.js";
 import type { DdevProject, ProjectRecord } from "../types.js";
 
 /**
@@ -16,12 +24,20 @@ export interface ProjectState {
   dbStatus: ProjectRecord["status"] | null;
   /** Status from `ddev list`, or null when DDEV does not list the project */
   ddevStatus: DdevProject["status"] | null;
-  /** Last request through the agent (ISO 8601), or null when it has no row */
+  /**
+   * Last request through the agent, or the time the agent first recorded the
+   * project (ISO 8601). Null when it has no row
+   */
   lastAccess: string | null;
   /** Date of the scheduled removal (ISO 8601), or null when none is scheduled */
   destroyAt: string | null;
   /** Whether the database and DDEV disagree, see `hasDrift` */
   drift: boolean;
+  /**
+   * Whether the database status is "starting" or "destroying" and the process
+   * that set it is gone. The service sets it back later
+   */
+  stale: boolean;
 }
 
 /** The output of `ppreview agent status --json`. */
@@ -35,15 +51,14 @@ export interface AgentStatus {
 export interface StatusDeps {
   listDdevProjects: () => Promise<DdevProject[]>;
   now: Clock;
+  /** Whether the process that set a busy status still lives */
+  isProcessAlive: (pid: number) => boolean;
 }
 
-/** The real dependencies: DDEV through `run`, and the system clock. */
+/** The real dependencies: DDEV through `run`, the system clock and processes. */
 export function nodeStatusDeps(run: DdevRunner = nodeDdevRunner): StatusDeps {
-  return { listDdevProjects: () => listDdevProjects(run), now: systemClock };
+  return { listDdevProjects: () => listDdevProjects(run), now: systemClock, isProcessAlive };
 }
-
-/** DDEV states where the containers of the project are up. */
-const UP_STATUSES: readonly string[] = ["running", "starting", "unhealthy"];
 
 /**
  * Whether the agent database and DDEV disagree about a project.
@@ -52,14 +67,16 @@ const UP_STATUSES: readonly string[] = ["running", "starting", "unhealthy"];
  * - "stopped" in the database: DDEV must list the project, and not up.
  * - No row: drift only when DDEV lists the project up, because a project
  *   that was never requested has no row.
- * - "starting" and "destroying": never drift. A process works on the
- *   project, and DDEV shows it in any state meanwhile.
+ * - "starting" and "destroying": drift only when `stale`, because the process
+ *   that set the status is gone. While it lives, it works on the project, and
+ *   DDEV shows the project in any state meanwhile.
  */
 export function hasDrift(
   dbStatus: ProjectState["dbStatus"],
   ddevStatus: ProjectState["ddevStatus"],
+  stale = false,
 ): boolean {
-  const up = ddevStatus !== null && UP_STATUSES.includes(ddevStatus);
+  const up = ddevStatus !== null && isUp({ status: ddevStatus });
 
   switch (dbStatus) {
     case "running":
@@ -69,7 +86,7 @@ export function hasDrift(
     case null:
       return up;
     default:
-      return false;
+      return stale;
   }
 }
 
@@ -89,6 +106,11 @@ export async function readAgentStatus(deps: StatusDeps = nodeStatusDeps()): Prom
     const dbStatus = record?.status ?? null;
     const ddevStatus = ddev.get(name) ?? null;
     const destroyAt = destroys.get(name);
+    // Like releaseStaleStatuses, without its write: a busy status without a
+    // process id comes from an older version, and is stale too
+    const busy = dbStatus === "starting" || dbStatus === "destroying";
+    const pid = record?.statusPid ?? null;
+    const stale = busy && (pid === null || !deps.isProcessAlive(pid));
 
     return {
       name,
@@ -96,7 +118,8 @@ export async function readAgentStatus(deps: StatusDeps = nodeStatusDeps()): Prom
       ddevStatus,
       lastAccess: record ? new Date(record.lastAccess).toISOString() : null,
       destroyAt: destroyAt === undefined ? null : new Date(destroyAt).toISOString(),
-      drift: hasDrift(dbStatus, ddevStatus),
+      drift: hasDrift(dbStatus, ddevStatus, stale),
+      stale,
     };
   });
 
@@ -116,7 +139,7 @@ export function formatStatusTable({ projects }: AgentStatus): string {
     p.ddevStatus ?? "-",
     p.lastAccess ?? "-",
     p.destroyAt ?? "-",
-    p.drift ? "yes" : "",
+    p.stale ? "stale" : p.drift ? "yes" : "",
   ]);
   const widths = header.map((title, i) => Math.max(title.length, ...rows.map((row) => row[i]!.length)));
   const lines = [header, ...rows].map((row) =>
@@ -133,14 +156,14 @@ export function formatStatusTable({ projects }: AgentStatus): string {
 }
 
 /**
- * Open the agent database for a command that reads it. A missing database
- * is an error: the service creates it, and a reader must not create an empty
- * one in its place.
+ * Open the agent database read-only for a command that reads it. A missing
+ * database is an error: the service creates it, and a reader must not create
+ * an empty one in its place.
  */
 export function openExistingDb(dbPath: string): void {
   if (!existsSync(dbPath)) {
     throw new Error(`${dbPath} does not exist`);
   }
 
-  openDestroyDb(dbPath);
+  openDestroyDb(dbPath, openReadOnlyDb);
 }
