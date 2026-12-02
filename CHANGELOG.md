@@ -5,6 +5,34 @@ All notable changes to this project will be documented in this file. Each pull r
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.3.0 - 2026-12-02
+
+### Added
+
+- **Agent**: `ppreview agent audit` compares the threads of the `ddev` user with its `nproc` limit (`ddev threads` check). It warns above 75% of the limit and fails above 90%. At the limit, deploys fail in `git fetch` or `mkcert` ([#128])
+- **Agent**: Add `ppreview agent start-project <name>`. It starts a project the way the waiting page does: the project has the status `starting` during the start, so the idle sweep and `max_running_projects` do not stop it and a scheduled removal waits. Over `max_running_projects`, it first stops the projects with the oldest access. Then it runs `ddev start` (unless the project runs) and records the project as running and accessed now. It waits for a start by another process, and fails for a project that `ppreview agent destroy` is removing ([#128])
+- **Agent**: `ppreview agent status` shows each project: its status in the agent database and in DDEV, its last access, its scheduled removal, a `drift` flag when the two statuses disagree and a `stale` flag for a `starting` or `destroying` status whose process is gone. It opens the database read-only. `--json` prints the same state as JSON. `docs/agent.md` documents this format as a public contract ([#128])
+- **Agent**: `ppreview agent export --dir <dir>` writes the state of the agent as files: `projects.json` (the output of `ppreview agent status --json`), `scheduled-destroys.json` and `access-logs.ndjson`. `--since` sets the period of the access logs (default `7d`, `30d` at most). `docs/agent.md` documents these formats as a public contract ([#128])
+- **Agent**: `ppreview agent upgrade --auto` installs only the versions of ppreview and DDEV without breaking changes: the highest newer version with the same major number, or with the same minor number on 0.x. A server on ppreview `0.2.3` gets the highest `0.2.x`, never `0.3.0`, and a server on DDEV `1.24.3` gets the highest `1.x.y`, never `2.0.0`. `--auto --dry-run` shows the selected versions and changes nothing ([#128])
+- **Agent**: A weekly systemd timer, `ppreview-upgrade.timer`, runs `ppreview agent upgrade --auto` as root. Setup enables it, and the new migration `0026__upgrade_timer` adds it to existing servers. Read the result of each run with `journalctl -u ppreview-upgrade`, and disable it with `sudo systemctl disable --now ppreview-upgrade.timer`. See [Automatic upgrade](docs/agent.md#automatic-upgrade) ([#128])
+
+### Changed
+
+- **Breaking**: **CLI**: `ppreview deploy` starts the project with `ppreview agent start-project` instead of `ddev start`. The deploy now applies `max_running_projects`, and the idle sweep stops the deployed project after its idle timeout. Run `sudo ppreview agent upgrade` on the server before you use this CLI version: an older agent does not know the command, and the deploy fails with `Unknown command: start-project` ([#128])
+- **Agent**: A scheduled removal waits while the agent starts the project ([#128])
+- **Agent**: `ppreview agent upgrade` installs the exact version that it selects from all the published stable versions (`npm install -g ppreview@<version>`, `apt-get install -y ddev=<version>`), instead of `ppreview@latest` and `apt-get install --only-upgrade ddev`. It ignores prereleases ([#128])
+- **Agent**: `ppreview agent upgrade` takes a lock on `/run/ppreview-upgrade.lock`, so two upgrades never run at the same time. When another upgrade holds the lock, it changes nothing and exits with code 1 (code 0 with `--auto`) ([#128])
+- **Agent**: When a running project does not restart after a DDEV upgrade, `ppreview agent upgrade` still restarts the service, then exits with code 1 ([#128])
+- **Agent**: A failed `npm install` during `ppreview agent upgrade` is a warning: the upgrade continues with the migrations, DDEV and the service restart ([#128])
+
+### Fixed
+
+- **Agent**: The idle sweep stops the projects that `ppreview deploy` started. At each sweep, a project that `ddev list` shows up while the agent database says `stopped`, or has no row for it, gets the status `running` and a last access of now. The sweep then stops it after its idle timeout, also when `max_running_projects` is `0`. Before, the sweep examined only the rows with the status `running`, so a deployed project never stopped. Servers deployed before this change need no migration: the next sweep corrects their database ([#128])
+- **Agent**: The idle sweep logs each status that it corrects from `ddev list` ([#128])
+- **Agent**: The idle scheduler skips a sweep while the previous sweep still runs, and logs it. A sweep stops the projects one at a time, so it can take longer than `idle_check_interval`. Before, two sweeps could run at the same time and stop the same projects twice ([#128])
+
+[#128]: https://github.com/weareikko/ppreview/pull/128
+
 ## 0.2.3 - 2026-11-23
 
 ### Dependencies
