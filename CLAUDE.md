@@ -93,7 +93,7 @@ Runs on the DDEV server as the `ppreview-agent` systemd service, which runs `ppr
 Commands:
 - `ppreview agent start` — Start the agent server (`-c/--config`, `-p/--port`)
 - `ppreview agent setup` — Server provisioning (Docker, DDEV, hardening)
-- `ppreview agent upgrade` (alias `update`) — Install the latest `ppreview`, run pending migrations, upgrade DDEV, restart the running DDEV projects one at a time when the DDEV version changed, restart the service
+- `ppreview agent upgrade` (alias `update`) — Install the latest `ppreview`, run pending migrations, upgrade DDEV, restart the running DDEV projects one at a time when the DDEV version changed, restart the service. `--auto` installs only the versions without breaking changes (the same major, the same minor on 0.x); the weekly `ppreview-upgrade.timer` runs it
 - `ppreview agent audit` — Security audit checks
 - `ppreview agent destroy <name>` — Remove a project (DDEV project, directory, database rows); `ppreview destroy` calls it over SSH. Options: `--backup`, `--timeout`, `--delay`, `--cancel`, `--list`
 - `ppreview agent start-project <name>` — Start a project for `ppreview deploy` (step 3): status `starting` as a lock against idle stops and scheduled removals, `max_running_projects` before `ddev start`, then `running` with `last_access = now`
