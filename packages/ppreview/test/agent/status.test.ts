@@ -230,6 +230,24 @@ describe("openExistingDb", () => {
     }
   });
 
+  it("reads a database made before status_pid and the scheduled removals", async () => {
+    // The schema before 0.1.50, which the read-only connection cannot change
+    const old = new DatabaseSync(dbPath);
+    old.exec(`
+      CREATE TABLE projects (name TEXT PRIMARY KEY, last_access INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'stopped');
+      INSERT INTO projects (name, last_access, status) VALUES ('a', 0, 'starting'), ('b', 0, 'running');
+    `);
+    old.close();
+
+    openExistingDb(dbPath);
+    const status = await readAgentStatus(deps({ a: "running", b: "running" }));
+
+    expect(status.projects).toMatchObject([
+      { name: "a", dbStatus: "starting", destroyAt: null, stale: true, drift: true },
+      { name: "b", dbStatus: "running", destroyAt: null, stale: false, drift: false },
+    ]);
+  });
+
   it("refuses a missing database instead of creating it", () => {
     expect(() => openExistingDb(dbPath)).toThrow(`${dbPath} does not exist`);
   });

@@ -85,10 +85,22 @@ function addColumn(database: DatabaseSync, table: string, column: string): void 
  * Open the database read-only, for a command that only reads it. It creates
  * nothing and changes no schema: a missing file is an error. It reads a WAL
  * database while the service writes to it.
+ *
+ * An older database can miss a table or a column that `initDb` adds, and
+ * this connection cannot add it. The readers of `ppreview agent status` and
+ * `ppreview agent export` check for them with `columnsOf`.
  */
 export function openReadOnlyDb(dbPath: string): DatabaseSync {
   db = new DatabaseSync(dbPath, { readOnly: true, timeout: BUSY_TIMEOUT_MS });
   return db;
+}
+
+/**
+ * The columns of a table, or an empty set when the table does not exist.
+ */
+function columnsOf(database: DatabaseSync, table: string): Set<string> {
+  const rows = database.prepare(`PRAGMA table_info(${table})`).all() as unknown as { name: string }[];
+  return new Set(rows.map((row) => row.name));
 }
 
 /**
@@ -163,8 +175,10 @@ export function getProject(name: string): ProjectRecord | undefined {
  */
 export function getProjects(): (ProjectRecord & { statusPid: number | null })[] {
   const database = getDb();
+  // A database made before the column existed, opened read-only
+  const statusPid = columnsOf(database, "projects").has("status_pid") ? "status_pid" : "NULL";
   const stmt = database.prepare(
-    "SELECT name, last_access as lastAccess, status, status_pid as statusPid FROM projects ORDER BY name",
+    `SELECT name, last_access as lastAccess, status, ${statusPid} as statusPid FROM projects ORDER BY name`,
   );
   return stmt.all() as unknown as (ProjectRecord & { statusPid: number | null })[];
 }
@@ -446,6 +460,12 @@ export function startScheduledDestroy(name: string, dueBy: number): boolean {
  */
 export function getScheduledDestroys(dueBy = Number.MAX_SAFE_INTEGER): ScheduledDestroy[] {
   const database = getDb();
+
+  // A database made before the scheduled removals, opened read-only
+  if (columnsOf(database, "scheduled_destroys").size === 0) {
+    return [];
+  }
+
   const stmt = database.prepare(`
     SELECT ${SCHEDULED_DESTROY_COLUMNS}
     FROM scheduled_destroys
