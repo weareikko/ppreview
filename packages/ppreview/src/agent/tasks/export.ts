@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   chmodSync,
   closeSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -94,9 +95,11 @@ const LINES_PER_WRITE = 1000;
  * The access logs hold IP addresses, so the files are readable by their
  * owner only, and a new directory too. Each file is written to a new
  * temporary file first, and the files replace those of an earlier export
- * only when all of them are written: a failed export leaves the earlier
- * one as it was. Throws when `ddev list` fails, as the status does, and
- * then writes nothing.
+ * only when all of them are written. Before a rename replaces a file of the
+ * earlier export, a hard link keeps it at a backup name, and a failed
+ * rename puts it back: a failed export leaves the earlier one as it was.
+ * Throws when `ddev list` fails, as the status does, and then writes
+ * nothing.
  */
 export async function exportAgentState(
   dir: string,
@@ -119,12 +122,22 @@ export async function exportAgentState(
 
   prepareExportDir(dir);
 
-  const files: { temp: string; path: string }[] = [];
+  /**
+   * `kept` is true when `backup` links to the file of the earlier export,
+   * and `placed` when the new file has its name.
+   */
+  const files: { temp: string; backup: string; path: string; kept: boolean; placed: boolean }[] = [];
   /** Create a new temporary file for `name`, for its owner only. */
   const create = (name: string): number => {
-    const temp = join(dir, `.${name}.${randomUUID()}.tmp`);
-    const fd = openSync(temp, "wx", 0o600);
-    files.push({ temp, path: join(dir, name) });
+    const prefix = join(dir, `.${name}.${randomUUID()}`);
+    const fd = openSync(`${prefix}.tmp`, "wx", 0o600);
+    files.push({
+      temp: `${prefix}.tmp`,
+      backup: `${prefix}.old`,
+      path: join(dir, name),
+      kept: false,
+      placed: false,
+    });
     return fd;
   };
   let accessLogs: number;
@@ -137,14 +150,27 @@ export async function exportAgentState(
     });
     accessLogs = writeAccessLogs(create("access-logs.ndjson"), since);
 
-    for (const { temp, path } of files) {
-      renameSync(temp, path);
+    for (const file of files) {
+      file.kept = keepBackup(file.path, file.backup);
+      renameSync(file.temp, file.path);
+      file.placed = true;
     }
   } catch (error) {
-    for (const { temp } of files) {
-      rmSync(temp, { force: true });
+    // Put back the earlier export, then remove what this one wrote
+    for (const file of files) {
+      if (file.placed && file.kept) {
+        renameSync(file.backup, file.path);
+      } else if (file.placed) {
+        rmSync(file.path, { force: true });
+      }
+      rmSync(file.backup, { force: true });
+      rmSync(file.temp, { force: true });
     }
     throw error;
+  }
+
+  for (const file of files) {
+    rmSync(file.backup, { force: true });
   }
 
   return {
@@ -178,6 +204,23 @@ function prepareExportDir(dir: string): void {
 
   if ((stat.mode & 0o022) !== 0) {
     throw new Error(`${dir} is writable by its group or by others: run chmod go-w ${dir}`);
+  }
+}
+
+/**
+ * Link `backup` to the file at `path`, and return whether there was a file
+ * (or a symbolic link, which is not followed) to link. The file keeps its
+ * name, so a reader never finds it missing.
+ */
+function keepBackup(path: string, backup: string): boolean {
+  try {
+    linkSync(path, backup);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return false;
+    }
+    throw error;
   }
 }
 

@@ -176,7 +176,7 @@ The command writes these files to `--dir`. It replaces the files of an earlier e
 | `scheduled-destroys.json` | The scheduled removals, soonest first |
 | `access-logs.ndjson` | The access logs from `--since`, oldest first, one JSON object on each line. An empty file when there is no log |
 
-The access logs contain IP addresses. The command writes each file to a new temporary file with the mode `600` in `--dir`. When all files are written, it renames them to their names. When a write fails, it removes the temporary files and keeps the files of the earlier export. A file of an earlier export, or a symbolic link with its name, is replaced and not followed.
+The access logs contain IP addresses. The command writes each file to a new temporary file with the mode `600` in `--dir`. When all files are written, it renames them to their names. Before each rename, a hard link keeps the file of the earlier export at a backup name. When a write or a rename fails, it puts back the files of the earlier export and removes the new files. After a success, it removes the backups. A file of an earlier export, or a symbolic link with its name, is replaced and not followed.
 
 The command gives the mode `700` to a directory that it creates. It does not change the mode of a directory that exists. It refuses a `--dir` that is a symbolic link, that belongs to another user, or that the group or others can write to.
 

@@ -11,6 +11,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { exportAgentState, parseSince } from "../../src/agent/tasks/export.js";
@@ -23,6 +24,12 @@ import {
   scheduleDestroy,
   updateProjectAccess,
 } from "../../src/agent/utils/db.js";
+
+// The real renameSync, which a test can replace to make a rename fail
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return { ...actual, renameSync: vi.fn(actual.renameSync) };
+});
 
 const NOW = Date.parse("2026-12-01T10:00:00.000Z");
 const HOUR = 60 * 60 * 1000;
@@ -155,6 +162,34 @@ describe("exportAgentState", () => {
 
     expect(readdirSync(dir)).toEqual(["projects.json"]);
     expect(readFileSync(join(dir, "projects.json"), "utf-8")).toBe("old");
+  });
+
+  it("puts back the earlier export when a rename fails after another one", async () => {
+    mkdirSync(dir, { mode: 0o700 });
+    const names = ["access-logs.ndjson", "projects.json", "scheduled-destroys.json"];
+    for (const name of names) {
+      writeFileSync(join(dir, name), `old ${name}`);
+    }
+    const rename = vi.mocked(fs.renameSync);
+    const actual = rename.getMockImplementation()!;
+    // The last file: the other two have their new content when it fails
+    rename.mockImplementation((from, to) => {
+      if (String(from).endsWith(".tmp") && String(to).endsWith("access-logs.ndjson")) {
+        throw new Error("EIO: rename failed");
+      }
+      actual(from, to);
+    });
+
+    try {
+      await expect(exportAgentState(dir, DAY, deps)).rejects.toThrow("EIO: rename failed");
+    } finally {
+      rename.mockImplementation(actual);
+    }
+
+    expect(readdirSync(dir).sort()).toEqual(names);
+    for (const name of names) {
+      expect(readFileSync(join(dir, name), "utf-8")).toBe(`old ${name}`);
+    }
   });
 
   it("refuses a symbolic link as the directory", async () => {
