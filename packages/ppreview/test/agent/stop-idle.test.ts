@@ -1,8 +1,8 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { stopIdleProjects } from "../../src/agent/tasks/stop-idle.js";
+import { startIdleScheduler, stopIdleProjects } from "../../src/agent/tasks/stop-idle.js";
 import {
   initDb,
   closeDb,
@@ -251,5 +251,60 @@ describe("stopIdleProjects", () => {
 
     expect(calls).toEqual([["describe", "removing", "-j"], ["stop", "removing"], LIST]);
     expect(getProject("removing")?.status).toBe("stopped");
+  });
+});
+
+describe("startIdleScheduler", () => {
+  const config = { idleCheckInterval: "5m", idleTimeout: "1h" } as AgentConfig;
+  let timer: NodeJS.Timeout | undefined;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    clearInterval(timer);
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  /** A sweep that runs until the test ends it. */
+  function slowSweep(): { sweep: () => Promise<void>; end: (error?: Error) => void } {
+    let end: (error?: Error) => void = () => {};
+    const sweep = vi.fn(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          end = (error) => (error ? reject(error) : resolve());
+        }),
+    );
+    return { sweep, end: (error) => end(error) };
+  }
+
+  it("skips a tick while the first sweep still runs", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const { sweep, end } = slowSweep();
+
+    timer = startIdleScheduler(config, sweep);
+    expect(sweep).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(5 * MINUTE);
+    await vi.advanceTimersByTimeAsync(5 * MINUTE);
+    expect(sweep).toHaveBeenCalledTimes(1);
+    expect(log).toHaveBeenCalledWith("Idle sweep skipped: the previous sweep still runs");
+
+    end();
+    await vi.advanceTimersByTimeAsync(5 * MINUTE);
+    expect(sweep).toHaveBeenCalledTimes(2);
+  });
+
+  it("runs the next tick after a sweep that failed", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { sweep, end } = slowSweep();
+
+    timer = startIdleScheduler(config, sweep);
+    end(new Error("ddev failed"));
+    await vi.advanceTimersByTimeAsync(5 * MINUTE);
+
+    expect(sweep).toHaveBeenCalledTimes(2);
   });
 });

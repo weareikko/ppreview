@@ -98,26 +98,45 @@ export async function stopIdleProjects(
   );
 }
 
-/**
- * Start the idle check scheduler
- */
 /** An idle sweep that throws must not take the scheduler down with it. */
 function reportSweepError(error: unknown): void {
   console.error("Idle sweep failed:", error);
 }
 
-export function startIdleScheduler(config: AgentConfig): NodeJS.Timeout {
+/**
+ * Start the idle check scheduler
+ *
+ * A sweep stops the projects one at a time, so it can take longer than
+ * idle_check_interval. While a sweep runs, a tick skips its sweep: two sweeps
+ * at the same time would stop the same projects. The first sweep, at start,
+ * counts too.
+ */
+export function startIdleScheduler(
+  config: AgentConfig,
+  sweep: (config: AgentConfig) => Promise<void> = stopIdleProjects,
+): NodeJS.Timeout {
   const intervalMs = parseDuration(config.idleCheckInterval);
+  let sweeping = false;
+
+  const tick = (): void => {
+    if (sweeping) {
+      console.log("Idle sweep skipped: the previous sweep still runs");
+      return;
+    }
+
+    sweeping = true;
+    void sweep(config)
+      .catch(reportSweepError)
+      .finally(() => {
+        sweeping = false;
+      });
+  };
 
   console.log(
     `Idle scheduler started: checking every ${config.idleCheckInterval}, timeout ${config.idleTimeout}`,
   );
 
-  // Run immediately on start
-  void stopIdleProjects(config).catch(reportSweepError);
-
-  // Then run on interval
-  return setInterval(() => {
-    void stopIdleProjects(config).catch(reportSweepError);
-  }, intervalMs);
+  // Run immediately on start, then on interval
+  tick();
+  return setInterval(tick, intervalMs);
 }
