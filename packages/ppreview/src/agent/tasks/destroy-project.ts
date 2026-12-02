@@ -40,12 +40,12 @@ export function loadDestroyConfig(configPath?: string): AgentConfig {
 }
 
 /**
- * Open the agent database for `ppreview agent destroy`. A permission error
- * says which user to connect as.
+ * Open the agent database for `ppreview agent destroy`, or with `open` for
+ * another command. A permission error says which user to connect as.
  */
-export function openDestroyDb(dbPath: string): void {
+export function openDestroyDb(dbPath: string, open: (path: string) => unknown = initDb): void {
   try {
-    initDb(dbPath);
+    open(dbPath);
   } catch (error) {
     // The extended result code holds the primary one in its low byte
     const { errcode } = error as { errcode?: number };

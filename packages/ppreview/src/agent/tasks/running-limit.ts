@@ -1,7 +1,7 @@
 import {
   getProject,
+  markProjectRunning,
   setProjectStatus,
-  updateProjectAccess,
 } from "../utils/db.js";
 import {
   listProjects,
@@ -9,6 +9,7 @@ import {
   stopProject,
   type DdevRunner,
 } from "../utils/ddev.js";
+import { loadProjectConfig, shouldNeverStop } from "../utils/project-config.js";
 import type { DdevProject, ProjectRecord } from "../types.js";
 
 /**
@@ -20,7 +21,8 @@ export interface RunningLimitDeps {
   stopProject: (name: string) => Promise<boolean>;
   getProject: typeof getProject;
   setProjectStatus: (name: string, status: "running" | "stopped") => void;
-  updateProjectAccess: (name: string) => void;
+  /** Mark running and accessed now, unless the status changed meanwhile */
+  markProjectRunning: (name: string) => boolean;
 }
 
 /**
@@ -35,13 +37,24 @@ export function ddevRunningLimitDeps(
     stopProject: (name) => stopProject(name, run),
     getProject,
     setProjectStatus: (name, status) => setProjectStatus(name, status),
-    updateProjectAccess: (name) => updateProjectAccess(name),
+    markProjectRunning: (name) => markProjectRunning(name),
   };
 }
 
 /** Whether the agent works on a project, so it must not be stopped. */
 function isBusy(record: ProjectRecord): boolean {
   return record.status === "starting" || record.status === "destroying";
+}
+
+/**
+ * Whether a project's own config says `idle_timeout: never`, for the
+ * projects of DDEV's project list (name -> directory).
+ */
+export function neverStopsIn(projects: Map<string, string>): (name: string) => boolean {
+  return (name) => {
+    const projectDir = projects.get(name);
+    return projectDir ? shouldNeverStop(loadProjectConfig(projectDir)) : false;
+  };
 }
 
 export interface RunningLimitOptions {
@@ -52,7 +65,7 @@ export interface RunningLimitOptions {
 }
 
 /** DDEV states where the project's containers are up and use memory. */
-function isUp(project: DdevProject): boolean {
+export function isUp(project: Pick<DdevProject, "status">): boolean {
   return (
     project.status === "running" ||
     project.status === "starting" ||
@@ -61,29 +74,57 @@ function isUp(project: DdevProject): boolean {
 }
 
 /**
- * Stop the least recently used projects until `max` or fewer run.
+ * Bring the database in line with `ddev list`, and return that list.
+ *
+ * A project can start outside the agent (`ddev start` by hand, a deploy by
+ * a CLI older than `ppreview agent start-project`), so the database does not
+ * know about every running project. A project that runs while the database
+ * says it is stopped (or has no record of it) was started that way. It is
+ * recorded as running and accessed now: the idle sweep then stops it after
+ * its idle timeout, and max_running_projects does not stop it first, right
+ * after its start. A project the database says
+ * runs while DDEV says it does not was stopped outside the agent, and is
+ * recorded as stopped, so its next start is seen too.
+ *
+ * A busy status ("starting", "destroying") never changes here.
+ */
+async function syncStatusesWithDdev(
+  deps: RunningLimitDeps,
+): Promise<DdevProject[]> {
+  const projects = await deps.listProjects();
+
+  for (const project of projects) {
+    const status = deps.getProject(project.name)?.status;
+
+    if (isUp(project) && (status === undefined || status === "stopped")) {
+      if (deps.markProjectRunning(project.name)) {
+        console.log(`Set ${project.name} to running: DDEV shows it up, the agent did not start it`);
+      }
+    } else if (!isUp(project) && status === "running") {
+      deps.setProjectStatus(project.name, "stopped");
+      console.log(`Set ${project.name} to stopped: DDEV shows it ${project.status}`);
+    }
+  }
+
+  return projects;
+}
+
+/**
+ * Bring the database in line with DDEV (see syncStatusesWithDdev), then stop
+ * the least recently used projects until `max` or fewer run.
  *
  * A project runs when `ddev list` shows it up, or when the agent is starting
- * it (status "starting" in the database). `ddev list` is the source because
- * `ppreview deploy` runs `ddev start` itself, so the database does not know
- * about every running project. The projects the agent is starting count too,
- * because DDEV shows them stopped until their containers exist: the waiting
- * page marks its project "starting" before it calls this, so that project
- * counts once whether DDEV shows it up or not, and calls made for starts at
- * the same time each see all of them.
- *
- * Because of deploys, the database is first brought in line with DDEV. A
- * project that runs while the database says it is stopped (or has no record
- * of it) was started outside the agent, most likely by a deploy. Its last
- * access is then old or missing, which would make it the first one stopped,
- * right after the deploy. It is recorded as accessed now instead. A project
- * the database says runs while DDEV says it does not was stopped outside the
- * agent, and is recorded as stopped, so its next start is seen too.
+ * it (status "starting" in the database). The projects the agent is starting
+ * count too, because DDEV shows them stopped until their containers exist:
+ * the waiting page marks its project "starting" before it calls this, so
+ * that project counts once whether DDEV shows it up or not, and calls made
+ * for starts at the same time each see all of them.
  *
  * Projects with `idle_timeout: never`, projects the agent is starting and
  * projects `ppreview agent destroy` is removing (status "destroying": its
  * backup starts a stopped project) are never stopped. When no other project
  * can be stopped, a warning is logged and the server stays over the limit.
+ * With `max` 0 (no limit), it stops nothing.
  *
  * Returns the names of the projects it stopped.
  */
@@ -92,21 +133,9 @@ export async function enforceRunningLimit(
   deps: RunningLimitDeps = ddevRunningLimitDeps(),
 ): Promise<string[]> {
   const { max, neverStops } = options;
+  const projects = await syncStatusesWithDdev(deps);
 
   if (max <= 0) return [];
-
-  const projects = await deps.listProjects();
-
-  for (const project of projects) {
-    const status = deps.getProject(project.name)?.status;
-
-    if (isUp(project) && (status === undefined || status === "stopped")) {
-      deps.updateProjectAccess(project.name);
-      deps.setProjectStatus(project.name, "running");
-    } else if (!isUp(project) && status === "running") {
-      deps.setProjectStatus(project.name, "stopped");
-    }
-  }
 
   const running: ProjectRecord[] = [];
 

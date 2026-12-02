@@ -82,6 +82,28 @@ function addColumn(database: DatabaseSync, table: string, column: string): void 
 }
 
 /**
+ * Open the database read-only, for a command that only reads it. It creates
+ * nothing and changes no schema: a missing file is an error. It reads a WAL
+ * database while the service writes to it.
+ *
+ * An older database can miss a table or a column that `initDb` adds, and
+ * this connection cannot add it. The readers of `ppreview agent status` and
+ * `ppreview agent export` check for them with `columnsOf`.
+ */
+export function openReadOnlyDb(dbPath: string): DatabaseSync {
+  db = new DatabaseSync(dbPath, { readOnly: true, timeout: BUSY_TIMEOUT_MS });
+  return db;
+}
+
+/**
+ * The columns of a table, or an empty set when the table does not exist.
+ */
+function columnsOf(database: DatabaseSync, table: string): Set<string> {
+  const rows = database.prepare(`PRAGMA table_info(${table})`).all() as unknown as { name: string }[];
+  return new Set(rows.map((row) => row.name));
+}
+
+/**
  * Get the database instance
  */
 export function getDb(): DatabaseSync {
@@ -115,6 +137,28 @@ export function updateProjectAccess(name: string, now: Clock = systemClock): voi
 }
 
 /**
+ * Record as running, and accessed now, a project that has no row or the
+ * status "stopped". Returns whether the row changed.
+ *
+ * For a project that DDEV shows up while the database does not know it
+ * runs: it started outside the agent. One statement, so a busy status ("starting",
+ * "destroying") that another process sets meanwhile stays.
+ */
+export function markProjectRunning(name: string, now: Clock = systemClock): boolean {
+  const database = getDb();
+  const stmt = database.prepare(`
+    INSERT INTO projects (name, last_access, status)
+    VALUES (?, ?, 'running')
+    ON CONFLICT(name) DO UPDATE SET
+      last_access = excluded.last_access,
+      status = 'running',
+      status_pid = NULL
+    WHERE projects.status = 'stopped'
+  `);
+  return Number(stmt.run(name, now()).changes) > 0;
+}
+
+/**
  * Get project record
  */
 export function getProject(name: string): ProjectRecord | undefined {
@@ -123,6 +167,20 @@ export function getProject(name: string): ProjectRecord | undefined {
     "SELECT name, last_access as lastAccess, status FROM projects WHERE name = ?",
   );
   return stmt.get(name) as unknown as ProjectRecord | undefined;
+}
+
+/**
+ * Get every project record, by name, with the id of the process that set a
+ * busy status (null for the other statuses)
+ */
+export function getProjects(): (ProjectRecord & { statusPid: number | null })[] {
+  const database = getDb();
+  // A database made before the column existed, opened read-only
+  const statusPid = columnsOf(database, "projects").has("status_pid") ? "status_pid" : "NULL";
+  const stmt = database.prepare(
+    `SELECT name, last_access as lastAccess, status, ${statusPid} as statusPid FROM projects ORDER BY name`,
+  );
+  return stmt.all() as unknown as (ProjectRecord & { statusPid: number | null })[];
 }
 
 /**
@@ -152,6 +210,28 @@ export function setProjectStatus(
       status_pid = excluded.status_pid
   `);
   stmt.run(name, now(), status, BUSY_STATUSES.includes(status) ? process.pid : null);
+}
+
+/**
+ * Set the status "starting", with the id of this process, unless the project
+ * has a busy status ("starting", "destroying") already. Returns whether it
+ * did.
+ *
+ * One statement, so of two processes that start the same project, only one
+ * gets it. Call releaseStaleStatuses first: a status whose process is gone
+ * still counts here.
+ */
+export function claimProjectStart(name: string, now: Clock = systemClock): boolean {
+  const database = getDb();
+  const stmt = database.prepare(`
+    INSERT INTO projects (name, last_access, status, status_pid)
+    VALUES (?, ?, 'starting', ?)
+    ON CONFLICT(name) DO UPDATE SET
+      status = 'starting',
+      status_pid = excluded.status_pid
+    WHERE projects.status NOT IN ('starting', 'destroying')
+  `);
+  return Number(stmt.run(name, now(), process.pid).changes) > 0;
 }
 
 /**
@@ -380,6 +460,12 @@ export function startScheduledDestroy(name: string, dueBy: number): boolean {
  */
 export function getScheduledDestroys(dueBy = Number.MAX_SAFE_INTEGER): ScheduledDestroy[] {
   const database = getDb();
+
+  // A database made before the scheduled removals, opened read-only
+  if (columnsOf(database, "scheduled_destroys").size === 0) {
+    return [];
+  }
+
   const stmt = database.prepare(`
     SELECT ${SCHEDULED_DESTROY_COLUMNS}
     FROM scheduled_destroys
@@ -433,6 +519,21 @@ export function getAccessLogs(project: string, limit = 100): AccessLog[] {
     LIMIT ?
   `);
   return stmt.all(project, limit) as unknown as AccessLog[];
+}
+
+/**
+ * Iterate the access logs of all projects from `since` (epoch milliseconds),
+ * oldest first, one row at a time: the table can be too large to hold.
+ */
+export function iterateAccessLogsSince(since: number): Iterable<AccessLog> {
+  const database = getDb();
+  const stmt = database.prepare(`
+    SELECT id, project, timestamp, ip, user_agent as userAgent, path
+    FROM access_logs
+    WHERE timestamp >= ?
+    ORDER BY timestamp, id
+  `);
+  return stmt.iterate(since) as unknown as Iterable<AccessLog>;
 }
 
 /**

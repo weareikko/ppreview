@@ -72,7 +72,7 @@ The command is safe to run again: each step is skipped when the server is alread
 
 Deploy a project to a DDEV server. The first step cancels a removal of the project scheduled with `ppreview destroy --delay`, so the deploy fails when `ppreview` is not on the `PATH` of the SSH user.
 
-Upgrade the agent on the server before this CLI version, and connect as the `ddev` user (the default `--user`): the agent reads `/etc/ppreview/config.toml` and writes to `/var/lib/ppreview`. An older agent does not know `ppreview agent destroy --cancel`, and `ppreview agent destroy` refuses to run as root.
+Upgrade the agent on the server before this CLI version, and connect as the `ddev` user (the default `--user`): the agent reads `/etc/ppreview/config.toml` and writes to `/var/lib/ppreview`. An older agent does not know `ppreview agent destroy --cancel` or `ppreview agent start-project`, and both commands refuse to run as root.
 
 ```bash
 ppreview deploy \
@@ -98,7 +98,7 @@ ppreview deploy \
 | `--create-script` | Script to run only on the deploy that creates the project (on server) | - |
 | `--timeout` | Timeout of each remote command and of the rsync of each `--sync` path, e.g. `10m`, `90s`, `1h` | `10m` |
 | `--projects-dir` | Projects directory on the server. Must match `projects_dir` in the agent config | `~/www` |
-| `--no-start` | Skip `ddev start` | `false` |
+| `--no-start` | Skip the start of the project (`ppreview agent start-project`) | `false` |
 | `--branch` | Git branch name | `$CI_COMMIT_REF_NAME`, `$GITHUB_HEAD_REF` or `$GITHUB_REF_NAME` |
 | `--preview` | Preview environment ID (MR/PR number) | - |
 | `--repo` | Repository URL | auto-detected from CI |
@@ -204,7 +204,7 @@ The deploy command executes 9 steps over SSH:
 
 1. **Cancel a scheduled removal** — Run `ppreview agent destroy <name> --cancel`, so the agent cannot remove a project scheduled with `ppreview destroy --delay` while it is deployed. The deploy fails when `ppreview` is not on the `PATH` of the SSH user, or when the agent has already started to remove the project
 2. **Update source code** — Clone the repository, or fetch and check out the branch when it is already there. A clone also writes `.ddev/config.local.yaml` with the project name and the server's router ports, read from `ddev config global`
-3. **Start DDEV** — Run `ddev start` unless the project is already running
+3. **Start DDEV** — Run [`ppreview agent start-project <name>`](../../docs/agent.md#ppreview-agent-start-project). The agent stops the least recently used projects over `max_running_projects`, then runs `ddev start` unless the project is already running. It records the project as running and accessed now, so the idle sweep stops it after its idle timeout
 4. **Before-script** — Optional, on the server, outside the container
 5. **Rsync files** — Sync local paths to the server. A directory is mirrored with `--delete`, so a file the build stops producing is removed from the server too; a single file is copied as itself. A path that does not exist stops the deploy
 6. **Create-script** — Optional, on the server, and **only on the deploy that created the project**. For one-time seeding such as `ddev pull`, which overwrites the database and so must not repeat

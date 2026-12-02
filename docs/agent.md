@@ -11,6 +11,7 @@ The server side of [ppreview](https://github.com/weareikko/ppreview): auth, scal
 - **Backups on removal** — Dump the database and archive the upload directories before a project is removed
 - **Scheduled removal** — Remove a project after a delay; a new deploy cancels it
 - **Running limit** — `max_running_projects` stops the least recently used projects
+- **State as JSON** — `ppreview agent status --json` shows each project in the agent database and in DDEV, and the difference between the two. `ppreview agent export` writes the full state as files
 
 ## Installation
 
@@ -41,7 +42,7 @@ ppreview agent start --port 9877
 
 ### `ppreview agent setup`
 
-Server setup, run as root. It installs Docker, DDEV and Node.js, configures DDEV and Traefik for forward auth, writes `/etc/ppreview/config.toml`, installs the agent as a systemd service and hardens the server. You configure the wildcard DNS yourself. Setup takes its options from flags only: it asks no questions.
+Server setup, run as root. It installs Docker, DDEV and Node.js, configures DDEV and Traefik for forward auth, writes `/etc/ppreview/config.toml`, installs the agent as a systemd service, enables the [weekly automatic upgrade](#automatic-upgrade) and hardens the server. You configure the wildcard DNS yourself. Setup takes its options from flags only: it asks no questions.
 
 ```bash
 sudo ppreview agent setup --tld=previews.example.com
@@ -74,13 +75,154 @@ From 0.1.43 to 0.1.52, setup and migration `0014__unattended_upgrades_docker_ori
 
 ### `ppreview agent audit`
 
-Check the security state of the server: SSH, firewall, Fail2ban, automatic updates, a simulated `unattended-upgrade` run, the agent service, Docker, disk usage, the permissions of the config, the owner of the projects directory and, with a `[tls]` section, the wildcard certificate and the permissions of its credentials. The command exits with code 1 when a check fails. Run it as root: `ufw status`, `unattended-upgrade` and the files under `/var/lib/docker` need root.
+Check the security state of the server: SSH, firewall, Fail2ban, automatic updates, a simulated `unattended-upgrade` run, the agent service, Docker, disk usage, the threads of the `ddev` user against its `nproc` limit, the permissions of the config, the owner of the projects directory and, with a `[tls]` section, the wildcard certificate and the permissions of its credentials. The command exits with code 1 when a check fails. Run it as root: `ufw status`, `unattended-upgrade` and the files under `/var/lib/docker` need root.
+
+The containers of all projects run as the `ddev` user, so their threads count against one `nproc` limit (setup writes `4096` in `/etc/security/limits.d/ppreview.conf`). At the limit, a deploy fails in `git fetch` (`getaddrinfo() thread failed to start`) or in `mkcert` (`failed to create new OS thread`). The `ddev threads` check warns above 75% of the limit and fails above 90%.
 
 The simulated run is `unattended-upgrade --dry-run --verbose`. It downloads the pending updates but installs nothing. The check fails when the run cannot parse its config or stops with a Python traceback.
 
 ```bash
 sudo ppreview agent audit
 ```
+
+### `ppreview agent status`
+
+Show the state of each project: its status in the agent database, its status in DDEV, its last access and its scheduled removal. Run it as the `ddev` user. The command refuses to run as root, because DDEV does not run as root.
+
+```bash
+ppreview agent status
+# or with custom config
+ppreview agent status --config /etc/ppreview/config.toml
+# the same state as JSON
+ppreview agent status --json
+```
+
+| Option | Description | Default |
+|--------|-------------|---------|
+| `-c`, `--config` | Path to the config file | first of `/etc/ppreview/config.toml`, `./config.toml`, `./ppreview.toml` |
+| `--json` | Print the state as JSON. See [Status JSON format](#status-json-format) | `false` |
+
+The command shows the projects of the agent database, of `ddev list` and of the scheduled removals, sorted by name. It opens the database read-only and does not change it. It does not create a missing database: it exits with the error `<db_path> does not exist`. It also exits with an error when `ddev list` fails, because it cannot compare the two statuses without DDEV.
+
+The agent database and DDEV can disagree. For example, `ppreview deploy` starts a project with `ddev start` without the agent, and the agent database can keep the status `stopped`. The `DRIFT` column (`drift` in JSON) shows these projects. A project has drift when:
+
+| Database status | DDEV status | Drift |
+|---|---|---|
+| `running` | not `running`, `starting` or `unhealthy`, or DDEV does not list the project | yes |
+| `stopped` | `running`, `starting` or `unhealthy`, or DDEV does not list the project | yes |
+| no row | `running`, `starting` or `unhealthy` | yes |
+| `starting` or `destroying` | any | no while the process that set the status lives. Yes when this process is gone: the status is stale |
+
+A project that has never had a request has no row in the database. When DDEV shows it stopped, it has no drift.
+
+A `starting` or `destroying` status is stale when the process that set it is gone, for example after a cancelled CI job. The `DRIFT` column then shows `stale`, and in JSON `stale` and `drift` are `true`. The service sets a stale status back to `running` at its next idle check. The command does not.
+
+Drift can be transient. The command reads `ddev list` first and the database after, so a start or a stop between the two reads can show drift for a moment. Run the command again before you act on one drift result.
+
+#### Status JSON format
+
+`ppreview agent status --json` prints one JSON object. This format is a public contract: a new version can add fields, but it does not rename or remove a field before the next major version. Ignore the fields that you do not know.
+
+```json
+{
+  "generatedAt": "2026-12-01T10:00:00.000Z",
+  "projects": [
+    {
+      "name": "preview-42--my-app",
+      "dbStatus": "stopped",
+      "ddevStatus": "running",
+      "lastAccess": "2026-12-01T09:12:44.000Z",
+      "destroyAt": null,
+      "drift": true,
+      "stale": false
+    }
+  ]
+}
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `generatedAt` | string | Date of the read, ISO 8601 in UTC |
+| `projects` | array | One object for each project, sorted by `name` |
+| `projects[].name` | string | DDEV project name |
+| `projects[].dbStatus` | string or `null` | Status in the agent database: `running`, `stopped`, `starting` or `destroying`. `null` when the database has no row for the project |
+| `projects[].ddevStatus` | string or `null` | Status from `ddev list`, for example `running`, `stopped`, `paused` or `unhealthy`. `null` when DDEV does not list the project |
+| `projects[].lastAccess` | string or `null` | Date of the last request through the agent, or the time the agent first recorded the project, ISO 8601 in UTC. `null` when the database has no row for the project |
+| `projects[].destroyAt` | string or `null` | Date of the scheduled removal, ISO 8601 in UTC. `null` when no removal is scheduled |
+| `projects[].drift` | boolean | `true` when the database status and the DDEV status disagree, or when `stale` is `true`. See the table above. Can be transient |
+| `projects[].stale` | boolean | `true` when `dbStatus` is `starting` or `destroying` and the process that set it is gone |
+
+### `ppreview agent export`
+
+Write the state of the agent as files, for a script or an AI agent that reads all of it. Run it as the `ddev` user. The command refuses to run as root, because DDEV does not run as root. It is a command only: the agent has no HTTP endpoint for the export.
+
+```bash
+ppreview agent export --dir /var/lib/ppreview/export
+# the access logs of the last 30 days (the agent keeps them 30 days)
+ppreview agent export --dir /var/lib/ppreview/export --since 30d
+```
+
+| Option | Description | Default |
+|--------|-------------|---------|
+| `-c`, `--config` | Path to the config file | first of `/etc/ppreview/config.toml`, `./config.toml`, `./ppreview.toml` |
+| `--dir` | Directory of the files. Required. The command creates it when it does not exist. See the rules below | - |
+| `--since` | Export the access logs of this last period. Days, hours, minutes and seconds, in this order and without spaces: `7d`, `1d12h`, `90m`. `30d` at most: the agent keeps the access logs 30 days | `7d` |
+
+The command writes these files to `--dir`. It replaces the files of an earlier export only when it has written all of them:
+
+| File | Content |
+|---|---|
+| `projects.json` | The output of `ppreview agent status --json`. See [Status JSON format](#status-json-format) |
+| `scheduled-destroys.json` | The scheduled removals, soonest first |
+| `access-logs.ndjson` | The access logs from `--since`, oldest first, one JSON object on each line. An empty file when there is no log |
+
+The access logs contain IP addresses. The command writes each file to a new temporary file with the mode `600` in `--dir`. When all files are written, it renames them to their names. Before each rename, a hard link keeps the file of the earlier export at a backup name. When a write or a rename fails, it puts back the files of the earlier export and removes the new files. After a success, it removes the backups. A file of an earlier export, or a symbolic link with its name, is replaced and not followed.
+
+The command gives the mode `700` to a directory that it creates. It does not change the mode of a directory that exists. It refuses a `--dir` that is a symbolic link, that belongs to another user, or that the group or others can write to.
+
+The command opens the database read-only and does not change it. It exits with an error and writes no file when the database does not exist or when `ddev list` fails. It reads the scheduled removals one time, so `projects.json` and `scheduled-destroys.json` show the same list.
+
+These formats are a public contract, as the [Status JSON format](#status-json-format) is: a new version can add fields, but it does not rename or remove a field before the next major version.
+
+`scheduled-destroys.json`:
+
+```json
+{
+  "generatedAt": "2026-12-01T10:00:00.000Z",
+  "scheduledDestroys": [
+    {
+      "name": "preview-42--my-app",
+      "destroyAt": "2026-12-03T10:00:00.000Z",
+      "backup": true,
+      "timeoutMs": null,
+      "removing": false
+    }
+  ]
+}
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `generatedAt` | string | Date of the read, ISO 8601 in UTC |
+| `scheduledDestroys[].name` | string | DDEV project name |
+| `scheduledDestroys[].destroyAt` | string | Date of the removal, ISO 8601 in UTC |
+| `scheduledDestroys[].backup` | boolean | `true` when the removal backs up the project first (`--backup`) |
+| `scheduledDestroys[].timeoutMs` | number or `null` | Time limit of the backup in milliseconds (`--timeout`). `null` for the default |
+| `scheduledDestroys[].removing` | boolean | `true` when the removal has started. A cancel is then too late |
+
+A line of `access-logs.ndjson`:
+
+```json
+{"project":"preview-42--my-app","timestamp":"2026-12-01T09:12:44.000Z","ip":"203.0.113.7","userAgent":"Mozilla/5.0","path":"/"}
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `project` | string | DDEV project name |
+| `timestamp` | string | Date of the request, ISO 8601 in UTC |
+| `ip` | string | Client IP address, as the agent found it (see `trusted_proxy_hops`) |
+| `userAgent` | string | `User-Agent` header of the request |
+| `path` | string | Path of the request |
 
 ### `ppreview agent version` / `ppreview agent help`
 
@@ -132,7 +274,7 @@ The command checks the config as `start` does, and exits with an error before it
 
 `ppreview agent destroy <name> --delay <duration>` removes nothing. It records the removal date (now plus the delay) in the agent database and exits. The delay uses hours, minutes and seconds, in this order and without spaces: `48h`, `1h30m`, `90m`. The command refuses any other delay, for example `2d`, `1h30` or `48h 30m`. With `--backup`, the agent backs up the project before the scheduled removal, and keeps `--timeout` as the time limit of that backup. A new `--delay` for the same project replaces the date, the backup choice and the timeout, unless the removal has started.
 
-The agent service checks the scheduled removals every `idle_check_interval` (default `5m`). It removes each project whose date is past with the same steps as `ppreview agent destroy`. When a removal fails (for example, the backup fails), the agent logs the error, keeps the removal scheduled and tries again on the next check. A removal that fails after its backup (for example, the service stops during `ddev delete`) does not back up again on the next check: the backup is already made. A failure on one project does not stop the removal of the others.
+The agent service checks the scheduled removals every `idle_check_interval` (default `5m`). It removes each project whose date is past with the same steps as `ppreview agent destroy`. When a removal fails (for example, the backup fails), the agent logs the error, keeps the removal scheduled and tries again on the next check. A removal that fails after its backup (for example, the service stops during `ddev delete`) does not back up again on the next check: the backup is already made. A failure on one project does not stop the removal of the others. While the agent starts a project (status `starting`, for example during [`ppreview agent start-project`](#ppreview-agent-start-project)), its removal waits for the next check.
 
 The service makes the backup of a scheduled removal itself, inside its systemd sandbox (`ProtectSystem=strict`). The sandbox lets it write to `/var/backups/ppreview`, `/home/ddev` and `/var/lib/ppreview` only. When `[backup] dir` is another directory, each scheduled backup fails with a `Cannot write to the backup directory` error that names the sandbox, and the project is never removed. Keep `[backup] dir` inside one of these directories.
 
@@ -160,19 +302,45 @@ ddev import-db --file=/var/backups/ppreview/<project>/<timestamp>/db.sql.gz
 tar -xzf /var/backups/ppreview/<project>/<timestamp>/files.tar.gz -C <project directory>
 ```
 
+### `ppreview agent start-project`
+
+Start a project the way the waiting page starts one. `ppreview deploy` runs it over SSH in its step 3, instead of `ddev start`. Run it as the `ddev` user: the command refuses to run as root.
+
+```bash
+ppreview agent start-project preview-42--my-app
+```
+
+1. The project gets the status `starting` in the agent database. While it has this status, the idle sweep and [`max_running_projects`](#running-project-limit) do not stop it, the waiting page does not start it again, and a [scheduled removal](#scheduled-removals) waits for the next check. When another process is starting the project (the waiting page, `ppreview agent upgrade`), the command waits until that start ends, for 10 minutes at most. It fails when `ppreview agent destroy` is removing the project.
+2. When DDEV shows the project running, the command does not start it again.
+3. Else, over `max_running_projects`, it stops the running projects with the oldest access first. A project that DDEV does not list yet (its first deploy) counts too. Then it runs `ddev start` in the project directory and shows its output.
+4. The project gets the status `running` and a last access of now, so the idle sweep stops it after its idle timeout. When `ddev start` fails, the project gets the status `stopped` and the command exits with code 1.
+
+The command finds the project directory in DDEV's project list, else at `<projects_dir>/<name>`. It fails when that directory does not exist: set `projects_dir` to the directory that `ppreview deploy --projects-dir` uses. When the command is killed (for example, the CI job is cancelled), the agent sets the status back to `running` once the process is gone, and the idle sweep checks the project against DDEV. Option: `-c, --config <path>`, as for `destroy`.
+
 ### `ppreview agent upgrade` / `ppreview agent update`
 
-Upgrade the server to the latest version of `ppreview` in one command. `update` is an alias for `upgrade`.
+Upgrade `ppreview` and DDEV on the server in one command. `update` is an alias for `upgrade`.
 
 Steps:
-1. **Check for updates** — queries the npm registry for the latest version
-2. **Install** — runs `npm install -g ppreview@latest` if a newer version is available
+1. **Check for updates** — reads all the published versions with `npm view ppreview versions --json` and selects the highest stable version that is newer than the installed one
+2. **Install** — runs `npm install -g ppreview@<version>` with the selected version, then runs the new binary for the next steps. A failure is reported as a warning and does not stop the upgrade
 3. **Migrations** — runs any pending server migrations (forward-only, idempotent)
-4. **DDEV** — upgrades the `ddev` package from its apt repository, printing the version before and after. Skipped when DDEV is not installed; a failure is reported as a warning and does not stop the upgrade
+4. **DDEV** — reads the versions of the `ddev` package with `apt-cache madison ddev`, selects the highest stable version that is newer than the installed one, and installs it with `apt-get install -y ddev=<version>`. Skipped when DDEV is not installed; a failure is reported as a warning and does not stop the upgrade
 5. **Running projects** — restarts the running DDEV projects when the DDEV version changed (see below)
 6. **Restart** — restarts the `ppreview-agent` systemd service
 
-DDEV is updated here rather than by `unattended-upgrades` on purpose: a DDEV major landing unattended can break running previews, so it happens when an operator runs the command and can watch the result.
+The upgrade selects only stable `MAJOR.MINOR.PATCH` versions. It ignores prereleases and other versions. For DDEV, it compares the apt version without its epoch (`1:1.24.3` is `1.24.3`).
+
+With `--auto`, the upgrade selects only the versions without breaking changes:
+
+- On 1.x and later, the highest newer version with the same major number. `1.24.3` can go to `1.26.0`, never to `2.0.0`.
+- On 0.x, the highest newer version with the same minor number. `0.2.3` can go to `0.2.5`, never to `0.3.0`: on 0.x, a breaking change gives a minor bump.
+
+The same rule applies to `ppreview` and to DDEV. All other steps stay the same.
+
+Only one upgrade runs at a time. The upgrade takes an exclusive lock (`flock`) on `/run/ppreview-upgrade.lock`, and the kernel releases it when the upgrade process stops. When another upgrade holds the lock, `--auto` changes nothing and exits with code 0, and a manual upgrade changes nothing and exits with code 1. `--dry-run` does not take the lock.
+
+DDEV is updated here rather than by `unattended-upgrades` on purpose: the upgrade selects its version with the rule above, and restarts the running projects after it.
 
 A running project keeps its old containers after a DDEV upgrade. For example, it keeps the old `ddev-webserver` image and its PHP version. To apply the new DDEV at once, step 5 does these operations:
 
@@ -180,9 +348,9 @@ A running project keeps its old containers after a DDEV upgrade. For example, it
 - It downloads the new images with `ddev utility download-images` while the projects still run. If the download fails, it shows a warning and continues.
 - It restarts the projects with `ddev restart`, one at a time. Only one project is down at a time.
 - During its restart, a project has the status `starting` in the agent database. The idle sweep and `max_running_projects` do not stop it, and the waiting page does not start it again. If a project is already `starting` or `destroying`, the step skips it.
-- If a restart fails, the step shows a warning and continues with the next project. At the end, it lists the projects that failed. The upgrade does not fail.
+- If a restart fails, the step shows a warning and continues with the next project. At the end, it lists the projects that failed. The upgrade restarts the service, then exits with code 1.
 
-The step does nothing when the DDEV version did not change or when the apt upgrade failed. With `--dry-run`, it shows the projects that it would restart and changes nothing.
+The step does nothing when the DDEV version did not change or when the apt install failed. With `--dry-run`, it shows the selected versions and the projects that it would restart, and changes nothing. A dry run reads the apt lists but does not refresh them.
 
 The first restart after a DDEV version change can also recreate the `ddev-router` container. All previews can then stop for a few seconds, one time.
 
@@ -194,6 +362,9 @@ sudo ppreview agent upgrade
 
 # Preview what would be done without making changes
 sudo ppreview agent upgrade --dry-run
+
+# Show the versions that the weekly timer would install, without changes
+sudo ppreview agent upgrade --auto --dry-run
 
 # List all migrations and their status (no install or restart)
 ppreview agent upgrade --list
@@ -207,6 +378,25 @@ Example `--list` output:
 ```
 
 Migration state is stored in `/etc/ppreview/.migrations.json` and updated after each individual migration, so a partial failure leaves the state consistent.
+
+#### Automatic upgrade
+
+Setup enables the `ppreview-upgrade.timer` systemd timer. Each week, at a random time in a 24-hour window, it starts the `ppreview-upgrade` service, which runs `ppreview agent upgrade --auto` as root. When the server was off at the planned time, the timer starts the service at the next boot. Migration `0026__upgrade_timer` adds the timer to a server set up before it.
+
+The automatic upgrade never installs a version with breaking changes: a new major version, or a new minor version on 0.x. Install these versions with `sudo ppreview agent upgrade`, when you can watch the result.
+
+```bash
+# Show the result of each run
+journalctl -u ppreview-upgrade
+
+# Show the next run
+systemctl list-timers ppreview-upgrade.timer
+
+# Disable the automatic upgrade
+sudo systemctl disable --now ppreview-upgrade.timer
+```
+
+When a project does not restart, the run exits with code 1, and systemd shows the `ppreview-upgrade` service as failed.
 
 ### Migrate from Trafic
 
@@ -315,12 +505,17 @@ idle_timeout: never
 - `auth_policy` replaces only `default_policy`. The global `allowed_ips` and a matching `[[auth.rules]]` still apply first.
 - The agent reads `auth_policy` when it starts and when DDEV's `project_list.yaml` changes. After you change it, restart the agent: `sudo systemctl restart ppreview-agent`.
 
+## Scale-to-zero
+
+Every `idle_check_interval`, the idle sweep stops each running project that had no request for its `idle_timeout`. At each sweep, the agent also compares `ddev list` with its database. A project that DDEV shows up (`running`, `starting` or `unhealthy`) while the database says `stopped`, or has no row for it, started outside the agent, for example with `ddev start` by hand. The agent sets it to `running` with a last access of now, and logs `Set <name> to running`. A later sweep stops it after its idle timeout, also when `max_running_projects` is `0`. A project that the database says runs while DDEV shows it down gets the status `stopped`. A project that the agent is starting or removing keeps its status. Servers deployed before this change need no migration: the next sweep corrects their database.
+
 ## Running project limit
 
 `max_running_projects` limits how many projects run at the same time, so that a burst of traffic on many previews does not use all the memory of the server. Unset or `0` means no limit.
 
 - Before the waiting page starts a stopped project, the agent counts the running projects: the projects that `ddev list` shows up, and the projects the agent is starting. The project to start is one of them. Over the limit, it stops the running projects with the oldest access first. When many previews start at the same time, each start frees its own slot.
-- `ppreview deploy` runs `ddev start` without the agent. The idle sweep (every `idle_check_interval`) stops the projects with the oldest access until the server is back under the limit. A project that a deploy started counts as accessed when the sweep first sees it, so it is not the first one stopped.
+- `ppreview deploy` starts the project with [`ppreview agent start-project`](#ppreview-agent-start-project), which applies the same rule before `ddev start`.
+- A project started outside the agent (`ddev start` by hand, or a deploy with an older CLI) is not checked before it starts. The idle sweep (every `idle_check_interval`) stops the projects with the oldest access until the server is back under the limit. Such a project counts as accessed when the sweep first sees it (see [Scale-to-zero](#scale-to-zero)), so it is not the first one stopped.
 - Projects with `idle_timeout: never` are never stopped by this rule. When no other project can be stopped, the agent starts the project anyway and logs a warning.
 - A project that `ppreview agent destroy` is removing (also from a scheduled removal) is never stopped by this rule or by the idle sweep: its backup starts the project, and a stop would fail the backup. It still counts as running.
 - A start that the agent service did not finish (the service restarted during `ddev start`) does not keep its slot: when the service starts again, it sets the project back to `running`, and the idle sweep checks it against DDEV.

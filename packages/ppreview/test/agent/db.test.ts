@@ -8,6 +8,8 @@ import {
   getDb,
   closeDb,
   updateProjectAccess,
+  markProjectRunning,
+  claimProjectStart,
   getProject,
   setProjectStatus,
   getIdleProjects,
@@ -145,6 +147,65 @@ describe("db", () => {
       updateProjectAccess("my-app", clock);
 
       expect(getProject("my-app")?.status).toBe("starting");
+    });
+  });
+
+  describe("markProjectRunning", () => {
+    it("records a project without a row as running and accessed now", () => {
+      expect(markProjectRunning("deployed", clock)).toBe(true);
+
+      expect(getProject("deployed")).toEqual({ name: "deployed", lastAccess: NOW, status: "running" });
+    });
+
+    it("sets a stopped project to running and moves its last access to now", () => {
+      setProjectStatus("deployed", "stopped", () => NOW - DAY);
+
+      expect(markProjectRunning("deployed", clock)).toBe(true);
+      expect(getProject("deployed")).toEqual({ name: "deployed", lastAccess: NOW, status: "running" });
+    });
+
+    it("leaves a running project and its last access alone", () => {
+      updateProjectAccess("app", () => NOW - HOUR);
+
+      expect(markProjectRunning("app", clock)).toBe(false);
+      expect(getProject("app")?.lastAccess).toBe(NOW - HOUR);
+    });
+
+    it("never changes a busy status", () => {
+      setProjectStatus("booting", "starting", clock);
+      setProjectStatus("removing", "destroying", clock);
+
+      expect(markProjectRunning("booting", clock)).toBe(false);
+      expect(markProjectRunning("removing", clock)).toBe(false);
+      expect(getProject("booting")?.status).toBe("starting");
+      expect(getProject("removing")?.status).toBe("destroying");
+    });
+  });
+
+  describe("claimProjectStart", () => {
+    it("marks a project without a row, or with a status that is not busy, as starting", () => {
+      updateProjectAccess("running", clock);
+      setProjectStatus("stopped", "stopped", clock);
+
+      for (const name of ["new", "running", "stopped"]) {
+        expect(claimProjectStart(name, clock)).toBe(true);
+        expect(getProject(name)?.status).toBe("starting");
+      }
+    });
+
+    it("refuses a project that another process is starting or removing", () => {
+      setProjectStatus("booting", "starting", clock);
+      setProjectStatus("removing", "destroying", clock);
+
+      expect(claimProjectStart("booting", clock)).toBe(false);
+      expect(claimProjectStart("removing", clock)).toBe(false);
+      expect(getProject("removing")?.status).toBe("destroying");
+    });
+
+    it("records the id of this process, so a killed start is released", () => {
+      claimProjectStart("app", clock);
+
+      expect(releaseStaleStatuses((pid) => pid !== process.pid)).toEqual(["app"]);
     });
   });
 

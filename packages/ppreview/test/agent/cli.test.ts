@@ -1,9 +1,11 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const pkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf-8")) as { version: string };
+/** The real user id, before a test mocks it. */
+const uid = process.getuid?.();
 const skill = readFileSync(new URL("../../../../skills/ppreview-agent/SKILL.md", import.meta.url), "utf-8");
 
 describe("ppreview agent", () => {
@@ -48,6 +50,26 @@ describe("ppreview agent", () => {
     steps.setDryRun(false);
   });
 
+  it.each([
+    [["upgrade"], "done", undefined, { dryRun: undefined, auto: undefined }],
+    [["upgrade", "--auto"], "done", undefined, { dryRun: undefined, auto: true }],
+    [["upgrade", "--auto"], "locked", 0, { dryRun: undefined, auto: true }],
+    [["upgrade"], "locked", 1, { dryRun: undefined, auto: undefined }],
+    [["upgrade", "--auto"], "failed", 1, { dryRun: undefined, auto: true }],
+  ])("runs %j, which ends %s, with exit code %s", async (args, result, code, options) => {
+    const runUpgrade = vi.fn(() => result);
+    vi.doMock("../../src/agent/setup/upgrade.js", () => ({ runUpgrade }));
+
+    await run(args);
+
+    expect(runUpgrade).toHaveBeenCalledWith(options);
+    if (code === undefined) {
+      expect(process.exit).not.toHaveBeenCalled();
+    } else {
+      expect(process.exit).toHaveBeenCalledWith(code);
+    }
+  });
+
   it("prints the skill of the agent", async () => {
     const write = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
 
@@ -88,4 +110,138 @@ describe("ppreview agent", () => {
       }
     },
   );
+
+  it.skipIf(process.getuid?.() === 0)(
+    "fails start-project with the reason, for ppreview deploy",
+    async () => {
+      const root = mkdtempSync(join(tmpdir(), "ppreview-cli-"));
+      const config = join(root, "config.toml");
+      writeFileSync(
+        config,
+        [
+          'tld = "previews.example.com"',
+          `db_path = "${join(root, "db.sqlite")}"`,
+          `projects_dir = "${join(root, "www")}"`,
+          `project_list_path = "${join(root, "project_list.yaml")}"`,
+          "[backup]",
+          `dir = "${join(root, "backups")}"`,
+          "",
+        ].join("\n"),
+      );
+
+      try {
+        const { err } = await run(["start-project", "app", "--config", config]);
+
+        expect(err).toEqual([
+          `Error: ${join(root, "www", "app")} does not exist. Set projects_dir in the agent config to the directory that \`ppreview deploy\` uses`,
+        ]);
+        expect(process.exitCode).toBe(1);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("refuses --json for a command other than status", async () => {
+    const { err } = await run(["version", "--json"]);
+
+    expect(err).toEqual(["Error: --json is only for ppreview agent status, not version"]);
+    expect(process.exit).toHaveBeenCalledWith(1);
+  });
+
+  describe("status", () => {
+    let root: string;
+    let config: string;
+    let dbPath: string;
+
+    beforeEach(() => {
+      root = mkdtempSync(join(tmpdir(), "ppreview-cli-"));
+      config = join(root, "config.toml");
+      dbPath = join(root, "db.sqlite");
+      writeFileSync(config, `tld = "previews.example.com"\ndb_path = "${dbPath}"\n`);
+      vi.doMock("../../src/agent/utils/ddev.js", async (importOriginal) => ({
+        ...(await importOriginal<typeof import("../../src/agent/utils/ddev.js")>()),
+        listDdevProjects: () =>
+          Promise.resolve([{ name: "app", status: "running", appRoot: "", httpURLs: [], httpsURLs: [], type: "php" }]),
+      }));
+      vi.spyOn(process, "getuid").mockReturnValue(1000);
+    });
+
+    afterEach(() => {
+      vi.doUnmock("../../src/agent/utils/ddev.js");
+      rmSync(root, { recursive: true, force: true });
+    });
+
+    it("prints the state as JSON", async () => {
+      const db = await import("../../src/agent/utils/db.js");
+      db.initDb(dbPath);
+      db.setProjectStatus("app", "stopped");
+      db.closeDb();
+
+      const { out, err } = await run(["status", "--config", config, "--json"]);
+
+      expect(err).toEqual([]);
+      const status = JSON.parse(out.join("\n")) as { projects: unknown[] };
+      expect(status.projects).toEqual([
+        expect.objectContaining({ name: "app", dbStatus: "stopped", ddevStatus: "running", drift: true }),
+      ]);
+    });
+
+    it("prints the state as a table", async () => {
+      const db = await import("../../src/agent/utils/db.js");
+      db.initDb(dbPath);
+      db.closeDb();
+
+      const { out } = await run(["status", "--config", config]);
+
+      expect(out.join("\n")).toContain("1 project, 1 with drift");
+    });
+
+    it("refuses a missing database instead of creating it", async () => {
+      const { err } = await run(["status", "--config", config]);
+
+      expect(err).toEqual([`Error: ${dbPath} does not exist`]);
+      expect(process.exitCode).toBe(1);
+      expect(existsSync(dbPath)).toBe(false);
+    });
+
+    // The directory must belong to the user, and root fails the root check
+    it.skipIf(uid === 0)("exports the state to a directory", async () => {
+      vi.mocked(process.getuid).mockReturnValue(uid!);
+      const db = await import("../../src/agent/utils/db.js");
+      db.initDb(dbPath);
+      db.closeDb();
+      const dir = join(root, "export");
+
+      const { out, err } = await run(["export", "--config", config, "--dir", dir]);
+
+      expect(err).toEqual([]);
+      expect(out[0]).toMatch(new RegExp(`^Wrote 1 project, 0 scheduled removals and 0 access logs since .+ to ${dir}$`));
+      expect(existsSync(join(dir, "access-logs.ndjson"))).toBe(true);
+    });
+
+    it("requires --dir for an export", async () => {
+      const { err } = await run(["export", "--config", config]);
+
+      expect(err[0]).toBe("Error: --dir is required");
+      expect(process.exit).toHaveBeenCalledWith(1);
+    });
+
+    it("refuses an export with a bad --since", async () => {
+      const { err } = await run(["export", "--config", config, "--dir", root, "--since", "1w"]);
+
+      expect(err[0]).toBe('Error: invalid --since "1w". Expected a duration of 30d or less, such as 7d, 1d12h or 90m');
+      expect(process.exit).toHaveBeenCalledWith(1);
+    });
+
+    it("refuses to run as root", async () => {
+      vi.spyOn(process, "getuid").mockReturnValue(0);
+
+      const { err } = await run(["status", "--config", config]);
+
+      // process.exit is mocked, so the command goes on after the error
+      expect(err[0]).toBe("Error: run ppreview agent status as the ddev user, not root");
+      expect(process.exit).toHaveBeenCalledWith(1);
+    });
+  });
 });

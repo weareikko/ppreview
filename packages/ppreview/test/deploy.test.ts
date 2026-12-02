@@ -110,28 +110,30 @@ describe("deploy router ports", () => {
 });
 
 describe("deploy start", () => {
-  it("starts a stopped project", async () => {
-    const io = createFakeSshIo({ output: { "ddev describe -j": "stopped\n" } });
+  it("asks the agent to start the project, after the source update", async () => {
+    const io = createFakeSshIo({ exists: true });
 
-    await deploy(baseOptions, io);
+    await deploy({ ...baseOptions, preview: "42" }, io);
 
-    expect(io.commands.some((c) => c.includes("ddev start"))).toBe(true);
+    // The agent applies max_running_projects and records the project as
+    // running, so the idle sweep stops it later
+    expect(io.commands[2]).toBe("ppreview agent start-project 'preview-42--my-app'");
+    expect(io.commands.some((c) => c.includes("ddev start"))).toBe(false);
   });
 
-  it("leaves a running project alone", async () => {
-    const io = createFakeSshIo({ output: { "ddev describe -j": "running\n" } });
+  it("fails when the agent cannot start the project", async () => {
+    const io = createFakeSshIo({ exists: true, fails: ["start-project"] });
 
-    await deploy(baseOptions, io);
-
-    expect(io.commands.some((c) => c.includes("ddev start"))).toBe(false);
+    await expect(deploy(baseOptions, io)).rejects.toThrow();
+    expect(io.commands).toHaveLength(3);
   });
 
   it("skips the start entirely with --no-start", async () => {
-    const io = createFakeSshIo({ output: { "ddev describe -j": "stopped\n" } });
+    const io = createFakeSshIo();
 
     await deploy({ ...baseOptions, noStart: true }, io);
 
-    expect(io.commands.some((c) => c.includes("ddev start"))).toBe(false);
+    expect(io.commands.some((c) => c.includes("start-project"))).toBe(false);
   });
 });
 

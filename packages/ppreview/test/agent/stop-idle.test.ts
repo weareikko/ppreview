@@ -1,8 +1,8 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { stopIdleProjects } from "../../src/agent/tasks/stop-idle.js";
+import { startIdleScheduler, stopIdleProjects } from "../../src/agent/tasks/stop-idle.js";
 import {
   initDb,
   closeDb,
@@ -25,14 +25,24 @@ function accessed(name: string, ago: number): void {
 }
 
 /**
- * A ddev where every given project runs: `list` and `describe` show them
- * running, and each call is recorded.
+ * A ddev where every given project runs until `stop`: `list` and `describe`
+ * show them running, then stopped. Each call is recorded.
  */
 function runningDdev(names: string[], calls: string[][]): DdevRunner {
-  const raw = (name: string) => ({ name, status: "running", approot: `/www/${name}` });
+  const stopped = new Set<string>();
+  const raw = (name: string) => ({
+    name,
+    status: stopped.has(name) ? "stopped" : "running",
+    approot: `/www/${name}`,
+  });
 
   return (args) => {
     calls.push(args);
+
+    if (args[0] === "stop") {
+      stopped.add(args[1]!);
+    }
+
     const stdout =
       args[0] === "list"
         ? JSON.stringify({ raw: names.map(raw) })
@@ -42,6 +52,9 @@ function runningDdev(names: string[], calls: string[][]): DdevRunner {
     return Promise.resolve({ ok: true, stdout });
   };
 }
+
+/** The `ddev list` that ends each sweep. */
+const LIST = ["list", "-j"];
 
 describe("stopIdleProjects", () => {
   let root: string;
@@ -123,7 +136,7 @@ describe("stopIdleProjects", () => {
 
     await stopIdleProjects(config, runningDdev(["short", "global"], calls));
 
-    expect(calls).toEqual([["describe", "short", "-j"], ["stop", "short"]]);
+    expect(calls).toEqual([["describe", "short", "-j"], ["stop", "short"], LIST]);
     expect(getProject("short")?.status).toBe("stopped");
     expect(getProject("global")?.status).toBe("running");
   });
@@ -136,7 +149,7 @@ describe("stopIdleProjects", () => {
 
     await stopIdleProjects(config, runningDdev(["long", "global"], calls));
 
-    expect(calls).toEqual([["describe", "global", "-j"], ["stop", "global"]]);
+    expect(calls).toEqual([["describe", "global", "-j"], ["stop", "global"], LIST]);
     expect(getProject("long")?.status).toBe("running");
   });
 
@@ -147,7 +160,7 @@ describe("stopIdleProjects", () => {
 
     await stopIdleProjects(config, runningDdev(["pinned"], calls));
 
-    expect(calls).toEqual([]);
+    expect(calls).toEqual([LIST]);
     expect(getProject("pinned")?.status).toBe("running");
   });
 
@@ -165,6 +178,33 @@ describe("stopIdleProjects", () => {
     expect(calls).toEqual([["list", "-j"], ["stop", "a"]]);
     expect(getProject("pinned")?.status).toBe("running");
     expect(getProject("a")?.status).toBe("stopped");
+  });
+
+  it("stops a project that a deploy started after its idle timeout, without max_running_projects", async () => {
+    // A deploy ran `ddev start`: the row says stopped, or there is none
+    register({ deployed: undefined, fresh: undefined });
+    setProjectStatus("deployed", "stopped", () => Date.now() - 48 * HOUR);
+    config.idleTimeout = "30m";
+    const calls: string[][] = [];
+    const ddev = runningDdev(["deployed", "fresh"], calls);
+
+    // The first sweep records them as running and accessed now
+    await stopIdleProjects(config, ddev);
+
+    expect(calls).toEqual([LIST]);
+    expect(getProject("deployed")?.status).toBe("running");
+    expect(getProject("fresh")?.status).toBe("running");
+
+    // A later sweep, after the idle timeout, stops them
+    getDb().prepare("UPDATE projects SET last_access = ?").run(Date.now() - HOUR);
+    calls.length = 0;
+
+    await stopIdleProjects(config, ddev);
+
+    expect(calls).toContainEqual(["stop", "deployed"]);
+    expect(calls).toContainEqual(["stop", "fresh"]);
+    expect(getProject("deployed")?.status).toBe("stopped");
+    expect(getProject("fresh")?.status).toBe("stopped");
   });
 
   it("does not stop first a project that a deploy started", async () => {
@@ -192,7 +232,7 @@ describe("stopIdleProjects", () => {
 
     await stopIdleProjects(config, runningDdev(["removing", "idle"], calls));
 
-    expect(calls).toEqual([["describe", "idle", "-j"], ["stop", "idle"]]);
+    expect(calls).toEqual([["describe", "idle", "-j"], ["stop", "idle"], LIST]);
     expect(getProject("removing")?.status).toBe("destroying");
   });
 
@@ -209,7 +249,62 @@ describe("stopIdleProjects", () => {
 
     await stopIdleProjects(config, runningDdev(["removing"], calls));
 
-    expect(calls).toEqual([["describe", "removing", "-j"], ["stop", "removing"]]);
+    expect(calls).toEqual([["describe", "removing", "-j"], ["stop", "removing"], LIST]);
     expect(getProject("removing")?.status).toBe("stopped");
+  });
+});
+
+describe("startIdleScheduler", () => {
+  const config = { idleCheckInterval: "5m", idleTimeout: "1h" } as AgentConfig;
+  let timer: NodeJS.Timeout | undefined;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    clearInterval(timer);
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  /** A sweep that runs until the test ends it. */
+  function slowSweep(): { sweep: () => Promise<void>; end: (error?: Error) => void } {
+    let end: (error?: Error) => void = () => {};
+    const sweep = vi.fn(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          end = (error) => (error ? reject(error) : resolve());
+        }),
+    );
+    return { sweep, end: (error) => end(error) };
+  }
+
+  it("skips a tick while the first sweep still runs", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const { sweep, end } = slowSweep();
+
+    timer = startIdleScheduler(config, sweep);
+    expect(sweep).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(5 * MINUTE);
+    await vi.advanceTimersByTimeAsync(5 * MINUTE);
+    expect(sweep).toHaveBeenCalledTimes(1);
+    expect(log).toHaveBeenCalledWith("Idle sweep skipped: the previous sweep still runs");
+
+    end();
+    await vi.advanceTimersByTimeAsync(5 * MINUTE);
+    expect(sweep).toHaveBeenCalledTimes(2);
+  });
+
+  it("runs the next tick after a sweep that failed", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { sweep, end } = slowSweep();
+
+    timer = startIdleScheduler(config, sweep);
+    end(new Error("ddev failed"));
+    await vi.advanceTimersByTimeAsync(5 * MINUTE);
+
+    expect(sweep).toHaveBeenCalledTimes(2);
   });
 });

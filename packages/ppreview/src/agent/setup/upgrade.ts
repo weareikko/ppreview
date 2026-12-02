@@ -1,6 +1,6 @@
 import { execSync, spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { step, success, info, warn, exec, execSilent, isRoot } from "./steps.js";
+import { existsSync, openSync, readFileSync } from "node:fs";
+import { step, success, info, warn, exec, isRoot } from "./steps.js";
 import { runPendingMigrations } from "./migrations/index.js";
 import { findRunningProjects } from "./ddev.js";
 import { loadConfig } from "../utils/config.js";
@@ -15,46 +15,99 @@ import type { ProjectRecord } from "../types.js";
 
 declare const __VERSION__: string;
 
+/** A stable version: major, minor, patch. */
+export type Version = [number, number, number];
+
+const STABLE_VERSION = /^(\d+)\.(\d+)\.(\d+)$/;
+
 /**
- * Fetch the latest published version of ppreview from the npm registry.
- * Returns null if the registry is unreachable.
+ * Parse a stable `MAJOR.MINOR.PATCH` version. Returns null for a prerelease
+ * or a malformed version.
  */
-export function fetchLatestVersion(): string | null {
+export function parseVersion(value: string): Version | null {
+  const match = STABLE_VERSION.exec(value.trim());
+  return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : null;
+}
+
+/** Negative when `a` is older than `b`, zero when equal, positive when newer. */
+export function compareVersions(a: Version, b: Version): number {
+  return a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+}
+
+/**
+ * Select the highest stable candidate that is newer than `current`, or null.
+ *
+ * With `auto`, the candidate must also have the same major number, or the
+ * same minor number on 0.x: on 0.x, a breaking change gives a minor bump.
+ * `toSemver` gives the `MAJOR.MINOR.PATCH` part of a version string, for apt
+ * versions. The returned value is the candidate string as given.
+ */
+export function selectVersion(
+  current: string,
+  candidates: string[],
+  auto: boolean,
+  toSemver: (version: string) => string = (version) => version,
+): string | null {
+  const base = parseVersion(toSemver(current));
+
+  if (!base) {
+    return null;
+  }
+
+  let selected: { value: string; version: Version } | null = null;
+
+  for (const value of candidates) {
+    const version = parseVersion(toSemver(value));
+
+    if (!version || compareVersions(version, base) <= 0) continue;
+    if (auto && !isSameLine(base, version)) continue;
+    if (selected && compareVersions(version, selected.version) <= 0) continue;
+
+    selected = { value, version };
+  }
+
+  return selected?.value ?? null;
+}
+
+/** Same major on 1.x and later, same major and minor on 0.x. */
+function isSameLine(current: Version, next: Version): boolean {
+  if (next[0] !== current[0]) return false;
+  return current[0] !== 0 || next[1] === current[1];
+}
+
+/**
+ * The upstream part of an apt version: the version without its epoch
+ * (`1:1.24.3` gives `1.24.3`). A Debian revision stays, so a version with
+ * one is not a stable version and is never selected.
+ */
+export function aptUpstreamVersion(version: string): string {
+  return version.replace(/^\d+:/, "");
+}
+
+/**
+ * All the published versions of ppreview, from the npm registry.
+ * Returns null when the registry cannot be reached.
+ */
+export function listAgentVersions(): string[] | null {
   try {
-    return execSync("npm show ppreview version", {
+    const output = execSync("npm view ppreview versions --json", {
       encoding: "utf-8",
       stdio: "pipe",
-    }).trim();
+    });
+    const versions = JSON.parse(output) as unknown;
+    // npm gives a string, not an array, when the package has one version
+    return ([] as unknown[]).concat(versions).filter((v): v is string => typeof v === "string");
   } catch {
     return null;
   }
 }
 
 /**
- * Compare two semver strings. Returns true if `next` is strictly greater than `current`.
- * Handles simple MAJOR.MINOR.PATCH without pre-release suffixes.
+ * Install this exact version of ppreview globally. Throws when npm fails.
+ * Uses --prefer-online to bypass the local npm cache.
  */
-export function isNewer(current: string, next: string): boolean {
-  const parse = (v: string): [number, number, number] => {
-    const parts = v.replace(/^v/, "").split(".").map(Number);
-    return [parts[0] ?? 0, parts[1] ?? 0, parts[2] ?? 0];
-  };
-
-  const [cMaj, cMin, cPat] = parse(current);
-  const [nMaj, nMin, nPat] = parse(next);
-
-  if (nMaj !== cMaj) return nMaj > cMaj;
-  if (nMin !== cMin) return nMin > cMin;
-  return nPat > cPat;
-}
-
-/**
- * Install the latest version of ppreview globally via npm.
- * Uses --prefer-online to bypass the local npm cache and always fetch the
- * latest published tarball.
- */
-export function installLatestAgent(dryRun: boolean): void {
-  exec("npm install -g ppreview@latest --prefer-online", { silent: !dryRun });
+export function installAgentVersion(version: string, dryRun: boolean): void {
+  exec(`npm install -g ppreview@${version} --prefer-online`, { silent: !dryRun });
 }
 
 /**
@@ -106,28 +159,92 @@ export function restartAgentService(dryRun: boolean): void {
 
 /**
  * The installed apt package version of DDEV, or null when it cannot be read.
+ *
+ * Reads the version in dry-run mode too, to show the selected version.
  */
 export function ddevVersion(): string | null {
-  return execSilent("dpkg-query --show --showformat='${Version}' ddev") || null;
+  try {
+    return (
+      execSync("dpkg-query --show --showformat='${Version}' ddev", {
+        encoding: "utf-8",
+        stdio: "pipe",
+      }).trim() || null
+    );
+  } catch {
+    return null;
+  }
 }
 
 /**
- * Upgrade DDEV from its apt repository. Throws when apt fails.
+ * The DDEV versions that the apt repositories have, from
+ * `apt-cache madison ddev`. Returns null when apt fails.
+ *
+ * Refreshes the apt lists first, except in dry-run mode: a dry run changes
+ * nothing, and reads the lists as they are.
+ */
+export function listDdevVersions(dryRun: boolean): string[] | null {
+  try {
+    if (!dryRun) {
+      execSync("DEBIAN_FRONTEND=noninteractive apt-get update", { stdio: "pipe" });
+    }
+
+    // Each line is "ddev | 1.24.3 | https://... Packages"
+    return execSync("apt-cache madison ddev", { encoding: "utf-8", stdio: "pipe" })
+      .split("\n")
+      .map((line) => line.split("|")[1]?.trim() ?? "")
+      .filter((version) => version !== "");
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Install this exact DDEV package version. Throws when apt fails.
  *
  * DDEV is left out of unattended-upgrades on purpose — a major landing on its
- * own can break running previews — so it is updated here, where an operator
- * is watching. `--only-upgrade` never installs DDEV on a server that does not
- * already have it.
+ * own can break running previews — so it is updated here, at a version that
+ * the upgrade selected.
  */
-export function upgradeDdev(dryRun: boolean): void {
+export function installDdevVersion(version: string, dryRun: boolean): void {
   exec(
-    "DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get update",
+    `DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get install -y ddev=${version}`,
     { silent: !dryRun },
   );
-  exec(
-    "DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get install -y --only-upgrade ddev",
-    { silent: !dryRun },
-  );
+}
+
+/** The lock file that an upgrade holds while it runs. */
+export const UPGRADE_LOCK = "/run/ppreview-upgrade.lock";
+
+/**
+ * Take the upgrade lock, so that two upgrades never run at the same time.
+ * Returns false when another process holds it. Throws when `flock` fails.
+ *
+ * `flock` locks the file descriptor that it gets from this process. The lock
+ * belongs to the open file, which this process keeps open: the lock stays
+ * after `flock` exits, and the kernel releases it when this process exits,
+ * also when it is killed. The re-executed binary does not get the file
+ * descriptor, so it does not take the lock again: its parent holds it.
+ */
+export function acquireUpgradeLock(): boolean {
+  const fd = openSync(UPGRADE_LOCK, "w", 0o600);
+  const result = spawnSync("flock", ["--nonblock", "3"], {
+    stdio: ["ignore", "ignore", "pipe", fd],
+  });
+
+  if (result.error) {
+    throw result.error;
+  }
+
+  if (result.status === 0) {
+    return true;
+  }
+
+  // flock exits with 1 when the lock is taken
+  if (result.status === 1) {
+    return false;
+  }
+
+  throw new Error(`flock failed: ${result.stderr.toString().trim()}`);
 }
 
 /**
@@ -220,15 +337,20 @@ export interface UpgradeIo {
   /** Whether an earlier run already re-execed, guarding against a loop. */
   alreadyReExeced: boolean;
   isRoot: () => boolean;
-  fetchLatestVersion: () => string | null;
-  installLatestAgent: (dryRun: boolean) => void;
+  /** Take the upgrade lock. False when another upgrade holds it. */
+  acquireLock: () => boolean;
+  /** The published versions of ppreview, or null when npm fails. */
+  listAgentVersions: () => string[] | null;
+  installAgentVersion: (version: string, dryRun: boolean) => void;
   getInstalledVersion: () => string | null;
   reExecNewBinary: (args: string[]) => never;
   restartAgentService: (dryRun: boolean) => void;
   runPendingMigrations: (dryRun: boolean) => void;
   /** The installed DDEV version, or null when DDEV is absent. */
   ddevVersion: () => string | null;
-  upgradeDdev: (dryRun: boolean) => void;
+  /** The DDEV versions in the apt repositories, or null when apt fails. */
+  listDdevVersions: (dryRun: boolean) => string[] | null;
+  installDdevVersion: (version: string, dryRun: boolean) => void;
   /** Names of the running DDEV projects. */
   listRunningProjects: () => string[];
   downloadDdevImages: (projects: string[]) => void;
@@ -242,14 +364,16 @@ export function nodeUpgradeIo(): UpgradeIo {
     currentVersion: __VERSION__,
     alreadyReExeced: process.env["PPREVIEW_UPGRADE_REEXEC"] === "1",
     isRoot,
-    fetchLatestVersion,
-    installLatestAgent,
+    acquireLock: acquireUpgradeLock,
+    listAgentVersions,
+    installAgentVersion,
     getInstalledVersion,
     reExecNewBinary,
     restartAgentService,
     runPendingMigrations,
     ddevVersion,
-    upgradeDdev,
+    listDdevVersions,
+    installDdevVersion,
     listRunningProjects: () => findRunningProjects(),
     downloadDdevImages,
     restartProject,
@@ -257,21 +381,40 @@ export function nodeUpgradeIo(): UpgradeIo {
   };
 }
 
+export interface UpgradeOptions {
+  dryRun?: boolean;
+  /**
+   * Select only the versions without breaking changes: the same major
+   * number, or the same minor number on 0.x. For the systemd timer.
+   */
+  auto?: boolean;
+}
+
+/**
+ * How the upgrade ended:
+ * - "done": all steps ran
+ * - "locked": another upgrade holds the lock, nothing changed
+ * - "failed": all steps ran, but a project did not restart
+ */
+export type UpgradeResult = "done" | "locked" | "failed";
+
 /**
  * Full upgrade sequence:
- *  1. Check for a new version on npm
- *  2. Install it globally if one is found — then re-exec the new binary
- *     so that steps 3 and 4 run with the new migration registry
+ *  1. Select a newer ppreview version from npm
+ *  2. Install it at this exact version — then re-exec the new binary so that
+ *     steps 3 and 4 run with the new migration registry
  *  3. Run pending migrations
- *  4. Update DDEV from its apt repository
+ *  4. Select and install a newer DDEV version from apt
  *  5. Restart the running DDEV projects, when the DDEV version changed
  *  6. Restart the systemd service
+ *
+ * Without `auto`, the highest stable version is selected. With `auto`, only
+ * a version with the same major number (the same minor number on 0.x).
  */
 export function runUpgrade(
-  dryRun = false,
-  reExecArgs?: string[],
+  { dryRun = false, auto = false }: UpgradeOptions = {},
   io: UpgradeIo = nodeUpgradeIo(),
-): void {
+): UpgradeResult {
   if (!io.isRoot() && !dryRun) {
     console.error("    \x1b[31m✗\x1b[0m This command must be run as root");
     console.log("  Run: sudo ppreview agent upgrade");
@@ -281,40 +424,32 @@ export function runUpgrade(
   // Guard against infinite re-exec loops: only re-exec once per upgrade run.
   const alreadyReExeced = io.alreadyReExeced;
 
+  // A re-executed binary runs under the lock of its parent. A dry run
+  // changes nothing, so it does not need the lock.
+  if (!dryRun && !alreadyReExeced && !io.acquireLock()) {
+    warn(`Another upgrade is running (${UPGRADE_LOCK}) — nothing to do`);
+    return "locked";
+  }
+
   // ── Step 1: Check for updates ─────────────────────────────────────────────
   step("Check for updates");
 
   const current = io.currentVersion;
   info(`Current version: ${current}`);
 
-  const latest = io.fetchLatestVersion();
+  const versions = io.listAgentVersions();
+  const next = versions && selectVersion(current, versions, auto);
 
-  if (!latest) {
+  if (!versions) {
     warn("Could not reach npm registry — skipping version check");
-  } else if (isNewer(current, latest)) {
-    success(`New version available: ${latest}`);
+  } else if (!next) {
+    success(`Already up to date (${current})`);
+  } else {
+    success(`New version available: ${next}`);
 
     // ── Step 2: Install ───────────────────────────────────────────────────
-    step("Install latest version");
-    io.installLatestAgent(dryRun);
-
-    if (!dryRun) {
-      // Verify the installed version actually changed before re-execing —
-      // npm can serve stale cache and leave the old binary in place.
-      const installedVersion = io.getInstalledVersion();
-
-      if (!alreadyReExeced && installedVersion && isNewer(current, installedVersion)) {
-        success(`Installed ppreview@${installedVersion}`);
-        // Re-exec the newly installed binary so steps 3 and 4 run with the
-        // new migration registry — the current process only knows about
-        // migrations that existed at the time it was compiled.
-        io.reExecNewBinary(reExecArgs ?? ["agent", "upgrade"]);
-      } else if (installedVersion) {
-        success(`Installed ppreview@${installedVersion}`);
-      }
-    }
-  } else {
-    success(`Already up to date (${current})`);
+    step(`Install ppreview@${next}`);
+    installAgentStep(next, dryRun, auto, alreadyReExeced, io);
   }
 
   // ── Step 3: Run pending migrations ───────────────────────────────────────
@@ -323,11 +458,11 @@ export function runUpgrade(
 
   // ── Step 4: Update DDEV ──────────────────────────────────────────────────
   step("Update DDEV");
-  const ddevUpdated = upgradeDdevStep(dryRun, io);
+  const ddevUpdated = upgradeDdevStep(dryRun, auto, io);
 
   // ── Step 5: Restart running projects ─────────────────────────────────────
   step("Restart running projects");
-  restartProjectsStep(dryRun, ddevUpdated, io);
+  const failed = restartProjectsStep(dryRun, ddevUpdated, io);
 
   // ── Step 6: Restart service ───────────────────────────────────────────────
   step("Restart ppreview-agent service");
@@ -335,29 +470,87 @@ export function runUpgrade(
   if (!dryRun) {
     success("Service restarted");
   }
+
+  return failed.length > 0 ? "failed" : "done";
 }
 
 /**
- * Update DDEV, reporting the version on either side of the apt call.
- * Returns whether the DDEV version changed, which dry-run mode cannot know.
+ * Install the selected ppreview version, then re-exec the new binary.
+ *
+ * A failed install must not stop the migrations that are already due, so
+ * the error is warned about and the upgrade carries on.
+ */
+function installAgentStep(
+  version: string,
+  dryRun: boolean,
+  auto: boolean,
+  alreadyReExeced: boolean,
+  io: UpgradeIo,
+): void {
+  try {
+    io.installAgentVersion(version, dryRun);
+  } catch (err) {
+    warn(`ppreview install failed: ${errorMessage(err)}`);
+    return;
+  }
+
+  if (dryRun) {
+    return;
+  }
+
+  // Verify the installed version before re-execing: npm can serve a stale
+  // cache and leave the old binary in place
+  const installedVersion = io.getInstalledVersion();
+
+  if (installedVersion) {
+    success(`Installed ppreview@${installedVersion}`);
+  }
+
+  if (!alreadyReExeced && installedVersion === version) {
+    // Re-exec the newly installed binary so steps 3 and 4 run with the new
+    // migration registry — the current process only knows about migrations
+    // that existed at the time it was compiled.
+    io.reExecNewBinary(["agent", "upgrade", ...(auto ? ["--auto"] : [])]);
+  }
+}
+
+/**
+ * Select and install a newer DDEV version, reporting the version on either
+ * side of the apt call. Returns whether the DDEV version changed, which
+ * dry-run mode cannot know.
  *
  * A failed apt run must not cost the server its service restart, so the
  * error is warned about and the upgrade carries on.
  */
-function upgradeDdevStep(dryRun: boolean, io: UpgradeIo): boolean {
+function upgradeDdevStep(dryRun: boolean, auto: boolean, io: UpgradeIo): boolean {
   const before = io.ddevVersion();
 
-  if (!dryRun && before === null) {
+  // Only an installed DDEV is upgraded: this never adds DDEV to a server
+  if (before === null) {
     info("DDEV is not installed — skipping");
     return false;
   }
 
-  if (before) {
-    info(`Current: ${before}`);
+  info(`Current: ${before}`);
+
+  const candidates = io.listDdevVersions(dryRun);
+
+  if (!candidates) {
+    warn("Could not read the DDEV versions from apt — skipping");
+    return false;
   }
 
+  const next = selectVersion(before, candidates, auto, aptUpstreamVersion);
+
+  if (!next) {
+    success("DDEV up to date");
+    return false;
+  }
+
+  info(`Selected: ${next}`);
+
   try {
-    io.upgradeDdev(dryRun);
+    io.installDdevVersion(next, dryRun);
   } catch (err) {
     warn(`DDEV update failed: ${errorMessage(err)}`);
     return false;
@@ -395,31 +588,32 @@ function upgradeDdevStep(dryRun: boolean, io: UpgradeIo): boolean {
  * the service sets the status back (releaseStaleStatuses).
  *
  * A failed restart does not stop the upgrade: the service restart that
- * follows matters more. The failures are listed at the end.
+ * follows matters more. The failures are listed at the end, and returned so
+ * that the upgrade can exit with an error.
  */
-function restartProjectsStep(dryRun: boolean, ddevUpdated: boolean, io: UpgradeIo): void {
+function restartProjectsStep(dryRun: boolean, ddevUpdated: boolean, io: UpgradeIo): string[] {
   if (!dryRun && !ddevUpdated) {
     info("DDEV did not change — skipping");
-    return;
+    return [];
   }
 
   // `ddev list` runs as the ddev user through `su`, which asks for a
   // password when the caller is not root
   if (dryRun && !io.isRoot()) {
     info("Would restart the running projects if the DDEV version changes");
-    return;
+    return [];
   }
 
   const projects = io.listRunningProjects();
 
   if (projects.length === 0) {
     info("No project is running");
-    return;
+    return [];
   }
 
   if (dryRun) {
     info(`Would restart these projects if the DDEV version changes: ${projects.join(", ")}`);
-    return;
+    return [];
   }
 
   info(`Download the new DDEV images for ${projects.length} project(s)`);
@@ -477,6 +671,8 @@ function restartProjectsStep(dryRun: boolean, ddevUpdated: boolean, io: UpgradeI
   if (failed.length > 0) {
     warn(`Failed to restart: ${failed.join(", ")}`);
   }
+
+  return failed;
 }
 
 /**

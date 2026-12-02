@@ -7,6 +7,7 @@ import {
   initDb,
   closeDb,
   getProject,
+  markProjectRunning,
   setProjectStatus,
   updateProjectAccess,
 } from "../../src/agent/utils/db.js";
@@ -57,7 +58,7 @@ function createDeps(
       },
       getProject,
       setProjectStatus: (name, status) => setProjectStatus(name, status),
-      updateProjectAccess: (name) => updateProjectAccess(name),
+      markProjectRunning: (name) => markProjectRunning(name),
     },
     stopped,
     listed: () => listed,
@@ -76,14 +77,46 @@ describe("enforceRunningLimit", () => {
     vi.restoreAllMocks();
   });
 
-  it("does nothing, and does not ask ddev, without a limit", async () => {
+  it("stops nothing without a limit, but brings the database in line with ddev", async () => {
     accessed("a", HOUR);
-    const { deps, stopped, listed } = createDeps(ddev({ a: "running" }));
+    accessed("b", HOUR);
+    setProjectStatus("deployed", "stopped", () => Date.now() - 48 * HOUR);
+    const { deps, stopped, listed } = createDeps(
+      ddev({ a: "running", b: "stopped", deployed: "running", fresh: "unhealthy" }),
+    );
 
     await enforceRunningLimit({ max: 0, neverStops: nothingIsNever }, deps);
 
-    expect(listed()).toBe(0);
+    expect(listed()).toBe(1);
     expect(stopped).toEqual([]);
+    expect(getProject("a")?.status).toBe("running");
+    expect(getProject("a")!.lastAccess).toBeLessThan(Date.now() - MINUTE);
+    expect(getProject("b")?.status).toBe("stopped");
+    expect(getProject("deployed")?.status).toBe("running");
+    expect(getProject("deployed")!.lastAccess).toBeGreaterThan(Date.now() - MINUTE);
+    expect(getProject("fresh")?.status).toBe("running");
+  });
+
+  it("logs each status it corrects", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    accessed("gone", HOUR);
+    const { deps } = createDeps(ddev({ gone: "stopped", deployed: "running" }));
+
+    await enforceRunningLimit({ max: 0, neverStops: nothingIsNever }, deps);
+
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("Set deployed to running"));
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("Set gone to stopped"));
+  });
+
+  it("never changes a busy status, also without a limit", async () => {
+    setProjectStatus("booting", "starting");
+    setProjectStatus("removing", "destroying");
+    const { deps } = createDeps(ddev({ booting: "running", removing: "stopped" }));
+
+    await enforceRunningLimit({ max: 0, neverStops: nothingIsNever }, deps);
+
+    expect(getProject("booting")?.status).toBe("starting");
+    expect(getProject("removing")?.status).toBe("destroying");
   });
 
   it("stops nothing under the limit", async () => {

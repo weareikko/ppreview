@@ -11,11 +11,12 @@ const MOUNT = "/var/lib/docker/volumes/ddev-global-cache/_data";
 const LS = `find ${MOUNT}/traefik -maxdepth 2 -type f -name '*trafic*'`;
 
 describe("migration 0025: purge the Trafic files from the volume", () => {
-  it("is registered last, after 0023", () => {
+  it("is registered after 0023", () => {
     const ids = ALL_MIGRATIONS.map((m) => m.id);
 
-    expect(ids.at(-1)).toBe(migration0025PurgeTraficVolumeFiles.id);
-    expect(ids.at(-2)).toBe("0023__router_restart_policy");
+    expect(ids.indexOf(migration0025PurgeTraficVolumeFiles.id)).toBe(
+      ids.indexOf("0023__router_restart_policy") + 1,
+    );
   });
 
   it("removes the old static and dynamic files, then restarts the router", () => {

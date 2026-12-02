@@ -11,7 +11,9 @@ import {
   initDb,
   closeDb,
   cancelScheduledDestroy,
+  getProject,
   getScheduledDestroys,
+  setProjectStatus,
   scheduleDestroy,
   startScheduledDestroy,
 } from "../../src/agent/utils/db.js";
@@ -158,6 +160,25 @@ describe("scheduled removals", () => {
       expect(existsSync(due)).toBe(false);
       expect(existsSync(later)).toBe(true);
       expect(getScheduledDestroys().map((s) => s.name)).toEqual(["later"]);
+    });
+
+    it("waits while the agent starts the project, and removes it at a later sweep", async () => {
+      // ppreview agent start-project (a deploy) or the waiting page holds it
+      const dir = createProject("app");
+      scheduleDestroy("app", NOW - HOUR, false);
+      setProjectStatus("app", "starting");
+      const calls: string[][] = [];
+
+      await destroyScheduledProjects(config, clock, recordingRunner(calls));
+
+      expect(calls).toEqual([]);
+      expect(existsSync(dir)).toBe(true);
+      expect(getProject("app")?.status).toBe("starting");
+
+      setProjectStatus("app", "running");
+      await destroyScheduledProjects(config, clock, recordingRunner(calls));
+
+      expect(existsSync(dir)).toBe(false);
     });
 
     it("backs the project up first when the removal asked for it", async () => {

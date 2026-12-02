@@ -9,7 +9,10 @@ import {
   startScheduledDestroyScheduler,
 } from "./tasks/destroy-scheduled.js";
 import { startBackupSweepScheduler } from "./tasks/backup.js";
-import { startAccessLogSweepScheduler } from "./tasks/access-logs.js";
+import { startProjectForDeploy } from "./tasks/start-project.js";
+import { ACCESS_LOG_RETAIN_DAYS, startAccessLogSweepScheduler } from "./tasks/access-logs.js";
+import { formatStatusTable, openExistingDb, readAgentStatus } from "./tasks/status.js";
+import { DEFAULT_SINCE, exportAgentState, parseSince } from "./tasks/export.js";
 import { setup, audit } from "./setup/index.js";
 import { isRoot, setDryRun } from "./setup/steps.js";
 import { listMigrations } from "./setup/migrations/index.js";
@@ -34,6 +37,12 @@ Commands:
   audit                   Run security audit checks
   destroy <name>          Remove a project: DDEV project, directory, database records,
                           now or after a delay
+  start-project <name>    Start a project for ppreview deploy: within max_running_projects,
+                          safe from the idle sweep while it starts
+  status                  Show each project: status in the agent database and in DDEV,
+                          last access, scheduled removal, drift between the two statuses
+  export --dir <dir>      Write the state as files: projects.json,
+                          scheduled-destroys.json, access-logs.ndjson
   skill                   Print the agent skill (SKILL.md) of this version
   version                 Show version (also -v, --version)
   help                    Show this help (also -h, --help)
@@ -72,7 +81,26 @@ Destroy options:
   --cancel                Cancel the scheduled removal of the project
   --list                  List the scheduled removals
 
+Start-project options:
+  -c, --config <path>     Path to config file (same default as destroy)
+
+Status options:
+  -c, --config <path>     Path to config file (default: first of /etc/ppreview/config.toml,
+                          ./config.toml, ./ppreview.toml)
+  --json                  Print the state as JSON (format: docs/agent.md)
+
+Export options:
+  -c, --config <path>     Path to config file (default: first of /etc/ppreview/config.toml,
+                          ./config.toml, ./ppreview.toml)
+  --dir <dir>             Directory of the files (required). Created when it does not exist.
+                          Must belong to you, not be a symbolic link, and not be
+                          writable by the group or others
+  --since <duration>      Export the access logs of this last period: days, hours,
+                          minutes, seconds (7d, 1d12h, 90m), 30d at most. Default: 7d
+
 Upgrade/update options:
+  --auto                  Install only the versions without breaking changes: the same
+                          major (the same minor on 0.x). The weekly timer uses it
   --dry-run               Show what would be done without making changes
   --list                  List all migrations and their status (no install or restart)
 
@@ -96,6 +124,7 @@ Examples:
   # projects one at a time when the DDEV version changed, restart the service
   sudo ppreview agent upgrade
   sudo ppreview agent upgrade --dry-run
+  sudo ppreview agent upgrade --auto --dry-run
   ppreview agent upgrade --list
   sudo ppreview agent update          # alias for upgrade
 
@@ -109,6 +138,17 @@ Examples:
   ppreview agent destroy preview-42--my-app --delay 48h --backup
   ppreview agent destroy preview-42--my-app --cancel
   ppreview agent destroy --list
+
+  # Start a project (as the ddev user; ppreview deploy runs it)
+  ppreview agent start-project preview-42--my-app
+
+  # Show the state of the projects (as the ddev user, never as root)
+  ppreview agent status
+  ppreview agent status --json
+
+  # Write the state as files (as the ddev user, never as root)
+  ppreview agent export --dir /var/lib/ppreview/export
+  ppreview agent export --dir /var/lib/ppreview/export --since 30d
 `;
 
 function printHelp(): void {
@@ -224,6 +264,105 @@ async function runDestroy(
 }
 
 /**
+ * Start a project for `ppreview deploy`. Runs as the ddev user, like
+ * destroy, and opens the same database as the service.
+ */
+async function runStartProject(
+  values: Record<string, unknown>,
+  name: string | undefined,
+): Promise<void> {
+  // DDEV refuses to run as root
+  if (isRoot()) {
+    console.error("Error: run ppreview agent start-project as the ddev user, not root");
+    process.exit(1);
+  }
+
+  if (!name) {
+    console.error("Error: a project name is required");
+    console.error("Example: ppreview agent start-project preview-42--my-app");
+    process.exit(1);
+  }
+
+  try {
+    const config = loadDestroyConfig(values.config as string | undefined);
+    exitOnConfigErrors(config);
+    openDestroyDb(config.dbPath);
+    await startProjectForDeploy(name!, config);
+  } catch (error) {
+    console.error(`Error: ${(error as Error).message}`);
+    process.exitCode = 1;
+  } finally {
+    closeDb();
+  }
+}
+
+/**
+ * Print the state of every project. Runs as the ddev user, like destroy:
+ * DDEV refuses to run as root, and root could leave files in the database
+ * directory that the service cannot write to.
+ */
+async function runStatus(values: Record<string, unknown>): Promise<void> {
+  if (isRoot()) {
+    console.error("Error: run ppreview agent status as the ddev user, not root");
+    process.exit(1);
+  }
+
+  try {
+    const config = loadDestroyConfig(values.config as string | undefined);
+    openExistingDb(config.dbPath);
+    const status = await readAgentStatus();
+    console.log(values.json ? JSON.stringify(status, null, 2) : formatStatusTable(status));
+  } catch (error) {
+    console.error(`Error: ${(error as Error).message}`);
+    process.exitCode = 1;
+  } finally {
+    closeDb();
+  }
+}
+
+/**
+ * Write the state of the agent as files. Runs as the ddev user, like status.
+ */
+async function runExport(values: Record<string, unknown>): Promise<void> {
+  if (isRoot()) {
+    console.error("Error: run ppreview agent export as the ddev user, not root");
+    process.exit(1);
+  }
+
+  const dir = values.dir as string | undefined;
+
+  if (!dir) {
+    console.error("Error: --dir is required");
+    console.error("Example: ppreview agent export --dir /var/lib/ppreview/export");
+    process.exit(1);
+  }
+
+  const since = (values.since as string | undefined) ?? DEFAULT_SINCE;
+  const sinceMs = parseSince(since);
+
+  if (sinceMs === undefined) {
+    console.error(`Error: invalid --since "${since}". Expected a duration of ${ACCESS_LOG_RETAIN_DAYS}d or less, such as 7d, 1d12h or 90m`);
+    process.exit(1);
+  }
+
+  try {
+    const config = loadDestroyConfig(values.config as string | undefined);
+    openExistingDb(config.dbPath);
+    const result = await exportAgentState(dir, sinceMs);
+    const count = (n: number, noun: string): string => `${n} ${noun}${n === 1 ? "" : "s"}`;
+    console.log(
+      `Wrote ${count(result.projects, "project")}, ${count(result.scheduledDestroys, "scheduled removal")} ` +
+        `and ${count(result.accessLogs, "access log")} since ${result.since} to ${dir}`,
+    );
+  } catch (error) {
+    console.error(`Error: ${(error as Error).message}`);
+    process.exitCode = 1;
+  } finally {
+    closeDb();
+  }
+}
+
+/**
  * Cancel the scheduled removal of a project. Fails when the sweep already
  * removes the project, so a deploy that cancels first stops there.
  */
@@ -279,11 +418,17 @@ function handleUpgrade(values: Record<string, unknown>): void {
     console.log("\x1b[33m⚠ Dry-run mode: no changes will be made\x1b[0m\n");
   }
 
-  // Build re-exec args so flags survive the binary swap after a self-update
-  const reExecArgs = ["agent", "upgrade", ...(dryRun ? ["--dry-run"] : [])];
-  runUpgrade(dryRun ?? false, reExecArgs);
+  const auto = values.auto as boolean | undefined;
+  const result = runUpgrade({ dryRun, auto });
 
-  if (!dryRun) {
+  if (result === "locked") {
+    // The timer runs again next week: a taken lock is not an error for it
+    process.exit(auto ? 0 : 1);
+  } else if (result === "failed") {
+    // After the service restart: systemd records the failure of the timer run
+    console.error("\n\x1b[31m✗ Upgrade complete, but some projects did not restart\x1b[0m\n");
+    process.exit(1);
+  } else if (!dryRun) {
     console.log("\n\x1b[32m✓ Upgrade complete!\x1b[0m\n");
   }
 }
@@ -412,11 +557,21 @@ export async function runAgent(args: string[]): Promise<void> {
       // Upgrade and destroy options
       list: { type: "boolean" },
 
+      // Upgrade options
+      auto: { type: "boolean" },
+
       // Destroy options
       backup: { type: "boolean" },
       timeout: { type: "string" },
       delay: { type: "string" },
       cancel: { type: "boolean" },
+
+      // Status options
+      json: { type: "boolean" },
+
+      // Export options
+      dir: { type: "string" },
+      since: { type: "string" },
     },
   });
 
@@ -430,6 +585,12 @@ export async function runAgent(args: string[]): Promise<void> {
   if (values.version) {
     printVersion();
     return;
+  }
+
+  // Other commands would ignore it, and a script would read text as JSON
+  if (values.json && command !== "status") {
+    console.error(`Error: --json is only for ppreview agent status, not ${command}`);
+    process.exit(1);
   }
 
   switch (command) {
@@ -465,6 +626,18 @@ export async function runAgent(args: string[]): Promise<void> {
 
     case "destroy":
       await runDestroy(values, positionals[1]);
+      break;
+
+    case "start-project":
+      await runStartProject(values, positionals[1]);
+      break;
+
+    case "status":
+      await runStatus(values);
+      break;
+
+    case "export":
+      await runExport(values);
       break;
 
     default:

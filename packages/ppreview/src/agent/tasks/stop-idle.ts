@@ -13,7 +13,7 @@ import {
 } from "../utils/ddev.js";
 import { parseDuration } from "../utils/config.js";
 import { loadProjectConfig, shouldNeverStop, getIdleTimeoutMs } from "../utils/project-config.js";
-import { ddevRunningLimitDeps, enforceRunningLimit } from "./running-limit.js";
+import { ddevRunningLimitDeps, enforceRunningLimit, neverStopsIn } from "./running-limit.js";
 import type { AgentConfig } from "../types.js";
 
 /**
@@ -27,8 +27,11 @@ import type { AgentConfig } from "../types.js";
  * left up for good. Before that, the records of projects that DDEV no longer
  * lists are deleted, so the sweep does not ask DDEV about them.
  *
- * Then brings the server back under max_running_projects: a deploy runs
- * `ddev start` without asking the agent, so only the sweep sees it.
+ * Then brings the database in line with `ddev list`, and the server back
+ * under max_running_projects: a project started outside the agent (`ddev
+ * start` by hand, an older deploy) is seen only here. It is recorded as
+ * running and accessed now, so a later sweep stops it after its idle
+ * timeout, also without max_running_projects.
  */
 export async function stopIdleProjects(
   config: AgentConfig,
@@ -84,37 +87,50 @@ export async function stopIdleProjects(
   }
 
   await enforceRunningLimit(
-    {
-      max: config.maxRunningProjects,
-      neverStops: (name) => {
-        const projectDir = projects.get(name);
-        return projectDir ? shouldNeverStop(loadProjectConfig(projectDir)) : false;
-      },
-    },
+    { max: config.maxRunningProjects, neverStops: neverStopsIn(projects) },
     ddevRunningLimitDeps(run),
   );
 }
 
-/**
- * Start the idle check scheduler
- */
 /** An idle sweep that throws must not take the scheduler down with it. */
 function reportSweepError(error: unknown): void {
   console.error("Idle sweep failed:", error);
 }
 
-export function startIdleScheduler(config: AgentConfig): NodeJS.Timeout {
+/**
+ * Start the idle check scheduler
+ *
+ * A sweep stops the projects one at a time, so it can take longer than
+ * idle_check_interval. While a sweep runs, a tick skips its sweep: two sweeps
+ * at the same time would stop the same projects. The first sweep, at start,
+ * counts too.
+ */
+export function startIdleScheduler(
+  config: AgentConfig,
+  sweep: (config: AgentConfig) => Promise<void> = stopIdleProjects,
+): NodeJS.Timeout {
   const intervalMs = parseDuration(config.idleCheckInterval);
+  let sweeping = false;
+
+  const tick = (): void => {
+    if (sweeping) {
+      console.log("Idle sweep skipped: the previous sweep still runs");
+      return;
+    }
+
+    sweeping = true;
+    void sweep(config)
+      .catch(reportSweepError)
+      .finally(() => {
+        sweeping = false;
+      });
+  };
 
   console.log(
     `Idle scheduler started: checking every ${config.idleCheckInterval}, timeout ${config.idleTimeout}`,
   );
 
-  // Run immediately on start
-  void stopIdleProjects(config).catch(reportSweepError);
-
-  // Then run on interval
-  return setInterval(() => {
-    void stopIdleProjects(config).catch(reportSweepError);
-  }, intervalMs);
+  // Run immediately on start, then on interval
+  tick();
+  return setInterval(tick, intervalMs);
 }

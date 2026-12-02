@@ -4,6 +4,7 @@ import {
   stopProject,
   getProjectInfo,
   listProjects,
+  listDdevProjects,
   type DdevRunner,
 } from "../../src/agent/utils/ddev.js";
 
@@ -172,5 +173,57 @@ describe("listProjects", () => {
     const run = runnerThatFinishesLater({ ok: true, stdout: JSON.stringify([]) });
 
     await expect(listProjects(run)).resolves.toEqual([]);
+  });
+});
+
+describe("listDdevProjects", () => {
+  it("reads every project from the raw array", async () => {
+    const run = runnerThatFinishesLater({
+      ok: true,
+      stdout: JSON.stringify({ raw: [{ name: "a", status: "paused", approot: "/home/ddev/www/a" }] }),
+    });
+
+    const projects = await listDdevProjects(run);
+
+    expect(projects.map((p) => [p.name, p.status])).toEqual([["a", "paused"]]);
+  });
+
+  it("returns an empty list when DDEV has no project", async () => {
+    const run = runnerThatFinishesLater({ ok: true, stdout: JSON.stringify({ msg: "No DDEV projects" }) });
+
+    await expect(listDdevProjects(run)).resolves.toEqual([]);
+  });
+
+  it("throws when ddev fails", async () => {
+    const run = runnerThatFinishesLater({ ok: false, stdout: "" });
+
+    await expect(listDdevProjects(run)).rejects.toThrow("ddev list failed");
+  });
+
+  it("reads the result after a JSON log line", async () => {
+    const run = runnerThatFinishesLater({
+      ok: true,
+      stdout: [
+        JSON.stringify({ level: "warning", msg: "a new DDEV version is available" }),
+        JSON.stringify({ level: "info", raw: [{ name: "a", status: "running" }] }),
+        "",
+      ].join("\n"),
+    });
+
+    const projects = await listDdevProjects(run);
+
+    expect(projects.map((p) => [p.name, p.status])).toEqual([["a", "running"]]);
+  });
+
+  it("throws for output that is null", async () => {
+    const run = runnerThatFinishesLater({ ok: true, stdout: "null" });
+
+    await expect(listDdevProjects(run)).rejects.toThrow("cannot read the output of ddev list");
+  });
+
+  it("throws for output that is not JSON", async () => {
+    const run = runnerThatFinishesLater({ ok: true, stdout: "not json at all" });
+
+    await expect(listDdevProjects(run)).rejects.toThrow("cannot read the output of ddev list");
   });
 });

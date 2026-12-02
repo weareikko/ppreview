@@ -1,5 +1,5 @@
 import { readFileSync, existsSync, watch } from "node:fs";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import type { DdevProject } from "../types.js";
 
 /** Strip a single pair of surrounding quotes. */
@@ -216,6 +216,31 @@ export async function startProject(
 }
 
 /**
+ * Run `ddev start` in a project directory, with its output on this process's
+ * stdout and stderr, and without a time limit.
+ *
+ * For `ppreview agent start-project`, which a deploy runs over SSH: the CI
+ * log shows what DDEV does, and a first start can pull images for many
+ * minutes. The directory works also for a project that DDEV does not list
+ * yet. Resolves whether the start succeeded.
+ */
+export function startProjectInDir(dir: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const child = spawn("ddev", ["start"], {
+      cwd: dir,
+      stdio: ["ignore", "inherit", "inherit"],
+      env: { ...process.env, DDEV_NONINTERACTIVE: "true" },
+    });
+
+    child.on("error", (error) => {
+      console.error(`ddev start failed: ${error.message}`);
+      resolve(false);
+    });
+    child.on("close", (code) => resolve(code === 0));
+  });
+}
+
+/**
  * Stop a DDEV project
  */
 export async function stopProject(
@@ -230,32 +255,61 @@ export async function stopProject(
  * List all DDEV projects with their live status.
  *
  * `ddev list -j` asks Docker, so a project started or stopped outside the
- * agent (by `ppreview deploy`, say) shows its real state here. It wraps the
+ * agent (by `ddev start` by hand, say) shows its real state here. It wraps the
  * entries in a `raw` array.
  */
 export async function listProjects(
   run: DdevRunner = nodeDdevRunner,
 ): Promise<DdevProject[]> {
-  const { ok, stdout } = await run(["list", "-j"], 30000);
-
-  if (!ok) {
-    return [];
-  }
-
   try {
-    const data = JSON.parse(stdout);
-
-    if (!Array.isArray(data.raw)) return [];
-
-    return data.raw.map((p: Record<string, unknown>) => ({
-      name: p.name as string,
-      status: p.status as DdevProject["status"],
-      appRoot: p.approot as string,
-      httpURLs: (p.httpURLs as string[]) ?? [],
-      httpsURLs: (p.httpsURLs as string[]) ?? [],
-      type: p.type as string,
-    }));
+    return await listDdevProjects(run);
   } catch {
     return [];
   }
+}
+
+/**
+ * List all DDEV projects with their live status, like `listProjects`, but
+ * throw when `ddev list` fails or its output cannot be read.
+ *
+ * For a caller that shows the list: an empty list there says that DDEV has
+ * no project, which is false when DDEV did not answer.
+ */
+export async function listDdevProjects(
+  run: DdevRunner = nodeDdevRunner,
+): Promise<DdevProject[]> {
+  const { ok, stdout } = await run(["list", "-j"], 30000);
+
+  if (!ok) {
+    throw new Error("ddev list failed");
+  }
+
+  // One JSON object per line: log lines can come before the result, which
+  // is the line with `raw`
+  const objects = stdout.split("\n").flatMap((line) => {
+    try {
+      const value: unknown = JSON.parse(line);
+      return value !== null && typeof value === "object" ? [value as { raw?: unknown }] : [];
+    } catch {
+      return [];
+    }
+  });
+
+  if (objects.length === 0) {
+    throw new Error("cannot read the output of ddev list");
+  }
+
+  const raw = objects.find((object) => Array.isArray(object.raw))?.raw as Record<string, unknown>[] | undefined;
+
+  // `ddev list -j` gives no `raw` array when there is no project
+  if (raw === undefined) return [];
+
+  return raw.map((p) => ({
+    name: p.name as string,
+    status: p.status as DdevProject["status"],
+    appRoot: p.approot as string,
+    httpURLs: (p.httpURLs as string[]) ?? [],
+    httpsURLs: (p.httpsURLs as string[]) ?? [],
+    type: p.type as string,
+  }));
 }
