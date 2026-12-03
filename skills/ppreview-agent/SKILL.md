@@ -196,7 +196,7 @@ ppreview agent start-project preview-42--my-app
 
 - It sets the status `starting`: the idle sweep and `max_running_projects` do not stop the project, the waiting page does not start it again, and a scheduled removal waits.
 - When another process is starting the project, it waits for that start, 10 minutes at most. It fails with `<project> is being removed` during a `destroy`.
-- Over `max_running_projects`, it stops the projects with the oldest access first, then runs `ddev start` in the project directory, unless DDEV shows the project running.
+- Over `max_running_projects`, it stops the projects with the oldest access first, then runs `ddev start` in the project directory, unless DDEV shows the project running and `ddev-router` healthy. A running project without a healthy router (for example after `docker rm -f ddev-router`) gets `ddev start`, which creates the router again.
 - It sets the status `running` and a last access of now. After a failed `ddev start`, the status is `stopped` and the exit code is 1.
 - The directory comes from DDEV's project list, else `<projects_dir>/<name>`. Error `... does not exist. Set projects_dir ...`: `projects_dir` differs from `ppreview deploy --projects-dir`.
 

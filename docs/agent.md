@@ -311,7 +311,7 @@ ppreview agent start-project preview-42--my-app
 ```
 
 1. The project gets the status `starting` in the agent database. While it has this status, the idle sweep and [`max_running_projects`](#running-project-limit) do not stop it, the waiting page does not start it again, and a [scheduled removal](#scheduled-removals) waits for the next check. When another process is starting the project (the waiting page, `ppreview agent upgrade`), the command waits until that start ends, for 10 minutes at most. It fails when `ppreview agent destroy` is removing the project.
-2. When DDEV shows the project running, the command does not start it again.
+2. When DDEV shows the project running and `ddev-router` healthy (`router_status` in `ddev describe -j`), the command does not start it again. When the router does not exist or is not healthy, the project is not reachable even though its containers run: the command runs `ddev start`, which creates the router again.
 3. Else, over `max_running_projects`, it stops the running projects with the oldest access first. A project that DDEV does not list yet (its first deploy) counts too. Then it runs `ddev start` in the project directory and shows its output.
 4. The project gets the status `running` and a last access of now, so the idle sweep stops it after its idle timeout. When `ddev start` fails, the project gets the status `stopped` and the command exits with code 1.
 
