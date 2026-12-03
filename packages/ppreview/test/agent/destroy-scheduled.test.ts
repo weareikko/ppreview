@@ -206,7 +206,11 @@ describe("scheduled removals", () => {
         return runner(args, timeoutMs, cwd);
       });
 
-      expect(exportTimeouts).toEqual([HOUR]);
+      // Each step gets the time left before the deadline of the backup, read
+      // from the real clock: a millisecond can pass between the two reads
+      expect(exportTimeouts).toHaveLength(1);
+      expect(exportTimeouts[0]).toBeLessThanOrEqual(HOUR);
+      expect(exportTimeouts[0]).toBeGreaterThan(HOUR - 60 * 1000);
       expect(getScheduledDestroys()).toEqual([]);
     });
 
