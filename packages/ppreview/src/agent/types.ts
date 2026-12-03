@@ -114,6 +114,11 @@ export interface DdevProject {
   phpVersion?: string;
   /** Database type, or undefined when the project omits the db container */
   dbType?: string;
+  /**
+   * Health of the ddev-router container: "healthy", "starting", "unhealthy",
+   * or "stopped" when it does not exist. Only `ddev describe` gives it.
+   */
+  routerStatus?: string;
 }
 
 /**

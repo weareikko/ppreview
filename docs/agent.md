@@ -311,7 +311,7 @@ ppreview agent start-project preview-42--my-app
 ```
 
 1. The project gets the status `starting` in the agent database. While it has this status, the idle sweep and [`max_running_projects`](#running-project-limit) do not stop it, the waiting page does not start it again, and a [scheduled removal](#scheduled-removals) waits for the next check. When another process is starting the project (the waiting page, `ppreview agent upgrade`), the command waits until that start ends, for 10 minutes at most. It fails when `ppreview agent destroy` is removing the project.
-2. When DDEV shows the project running, the command does not start it again.
+2. When DDEV shows the project running and `ddev-router` healthy (`router_status` in `ddev describe -j`), the command does not start it again. When the router does not exist or is not healthy, the project is not reachable even though its containers run: the command runs `ddev start`, which creates the router again.
 3. Else, over `max_running_projects`, it stops the running projects with the oldest access first. A project that DDEV does not list yet (its first deploy) counts too. Then it runs `ddev start` in the project directory and shows its output.
 4. The project gets the status `running` and a last access of now, so the idle sweep stops it after its idle timeout. When `ddev start` fails, the project gets the status `stopped` and the command exits with code 1.
 
@@ -640,7 +640,8 @@ the challenge record to propagate before Let's Encrypt looks for it.
 |------|---------|
 | `~/.ddev/traefik/static_config.ppreview.yaml` | The `acme-dns` resolver, its storage and the DNS challenge settings |
 | `~/.ddev/traefik/custom-global-config/0-ppreview-tls.yaml` | The default TLS store asking for `<tld>` and `*.<tld>` |
-| `~/.ddev/router-compose.ppreview.yaml` | The provider credentials on the router container. The file exists on every server: it also gives the router `restart: unless-stopped` |
+| `~/.ddev/router-compose.ppreview.yaml` | The provider credentials on the router container. The file exists on every server: it also gives the router `restart: unless-stopped`, and mounts `router-healthcheck.ppreview.sh` over `/healthcheck.sh` |
+| `~/.ddev/router-healthcheck.ppreview.sh` | ppreview's copy of DDEV's router health check (from `ddev-traefik-router` v1.25.6). DDEV's script counts the routers that Traefik loaded, and Traefik loads one copy of DDEV's fallback routers per entry point with ppreview's middlewares, so the count never matched and each `ddev start` waited 60 seconds. This copy counts each router definition once. Servers set up before get it from migration `0027__router_healthcheck` |
 
 The `0-` prefix is load-bearing. Traefik's file provider keeps the **first**
 `tls.stores.default` it reads in directory order and logs "TLS store default

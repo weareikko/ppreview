@@ -92,14 +92,16 @@ describe("startProjectForDeploy", () => {
    */
   function fakeIo(
     up: string[],
-    options: { startSucceeds?: boolean; onSleep?: () => void } = {},
+    options: { startSucceeds?: boolean; onSleep?: () => void; routerStatus?: string } = {},
   ): ProjectStartIo & { calls: string[] } {
     const running = new Set(up);
     const calls: string[] = [];
+    let routerStatus = options.routerStatus ?? "healthy";
     const raw = (name: string) => ({
       name,
       status: running.has(name) ? "running" : "stopped",
       approot: join(config.projectsDir, name),
+      router_status: routerStatus,
     });
     const run: DdevRunner = (args) => {
       calls.push(args.join(" "));
@@ -127,6 +129,8 @@ describe("startProjectForDeploy", () => {
         if (options.startSucceeds === false) return Promise.resolve(false);
 
         running.add(name);
+        // ddev start creates the router again
+        routerStatus = "healthy";
         return Promise.resolve(true);
       },
       sleep: (ms) => {
@@ -205,6 +209,28 @@ describe("startProjectForDeploy", () => {
     expect(io.calls).toEqual(["describe app -j"]);
     expect(getProject("app")?.status).toBe("running");
     expect(getProject("app")!.lastAccess).toBeGreaterThan(Date.now() - MINUTE);
+  });
+
+  it("starts a running project again when ddev-router does not exist", async () => {
+    // The project containers stay up when the router is removed. Without
+    // the router no request reaches the project, and only ddev start
+    // creates the router again
+    createProjects("app");
+    const io = fakeIo(["app"], { routerStatus: "stopped" });
+
+    await startProjectForDeploy("app", config, io);
+
+    expect(io.calls).toEqual(["describe app -j", "start in app"]);
+    expect(getProject("app")?.status).toBe("running");
+  });
+
+  it("starts a running project again when ddev-router is unhealthy", async () => {
+    createProjects("app");
+    const io = fakeIo(["app"], { routerStatus: "unhealthy" });
+
+    await startProjectForDeploy("app", config, io);
+
+    expect(io.calls).toEqual(["describe app -j", "start in app"]);
   });
 
   it("stops the least recently used project first over max_running_projects", async () => {

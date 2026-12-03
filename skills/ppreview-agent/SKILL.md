@@ -196,7 +196,7 @@ ppreview agent start-project preview-42--my-app
 
 - It sets the status `starting`: the idle sweep and `max_running_projects` do not stop the project, the waiting page does not start it again, and a scheduled removal waits.
 - When another process is starting the project, it waits for that start, 10 minutes at most. It fails with `<project> is being removed` during a `destroy`.
-- Over `max_running_projects`, it stops the projects with the oldest access first, then runs `ddev start` in the project directory, unless DDEV shows the project running.
+- Over `max_running_projects`, it stops the projects with the oldest access first, then runs `ddev start` in the project directory, unless DDEV shows the project running and `ddev-router` healthy. A running project without a healthy router (for example after `docker rm -f ddev-router`) gets `ddev start`, which creates the router again.
 - It sets the status `running` and a last access of now. After a failed `ddev start`, the status is `stopped` and the exit code is 1.
 - The directory comes from DDEV's project list, else `<projects_dir>/<name>`. Error `... does not exist. Set projects_dir ...`: `projects_dir` differs from `ppreview deploy --projects-dir`.
 
@@ -280,6 +280,7 @@ idle_timeout: never  # or a duration such as 2h
 | Preview asks for a password | `default_policy = "basic"`. Add the client IP to `allowed_ips`, a rule, or `auth_policy: allow` in the project |
 | `allowed_ips` does not match | `trusted_proxy_hops` is wrong. Use `2` behind a CDN |
 | Every preview is down after a reboot, even the waiting page | `docker ps -a --filter name=ddev-router`. An older server has no restart policy on the router: run `ddev start` on one project, then `sudo ppreview agent upgrade` (migration `0023__router_restart_policy`). Then `docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' ddev-router` prints `unless-stopped` |
+| `ddev start` waits about 60 seconds for the router, or fails with `ddev-router failed to become ready` | `docker exec ddev-router grep -c ppreview /healthcheck.sh` must print a number above 0. If it prints `0`, run `sudo ppreview agent upgrade` (migration `0027__router_healthcheck`). `docker exec ddev-router cat /tmp/ddev-traefik-errors.txt` shows `Router count mismatch` when the check still waits |
 | Preview stays on the waiting page | `ddev list`, then `ddev start` in the project directory to see the DDEV error. Check `max_running_projects` and the journal |
 | A deploy fails in `git fetch` with `getaddrinfo() thread failed to start`, or in `mkcert` with `failed to create new OS thread` | The `ddev` user is at its `nproc` limit (`/etc/security/limits.d/ppreview.conf`). Run `sudo ppreview agent audit` (`ddev threads` check) and `ddev list`. Stop projects, or set `max_running_projects` |
 | Project stops too soon | Raise `idle_timeout`, or set `idle_timeout: never` in the project |

@@ -2,6 +2,7 @@ import { nodeIo, type SetupIo } from "./io.js";
 import { step, success, info } from "./steps.js";
 import { loadConfig } from "../utils/config.js";
 import type { TlsConfig } from "../types.js";
+import ROUTER_HEALTHCHECK_SCRIPT from "../templates/router-healthcheck.sh?raw";
 
 /**
  * Install system dependencies required by ppreview
@@ -312,6 +313,12 @@ export const TLS_STORE_CONFIG = `${TRAEFIK_DIR}/custom-global-config/0-ppreview-
  */
 export const ROUTER_COMPOSE_OVERRIDE = "/home/ddev/.ddev/router-compose.ppreview.yaml";
 
+/**
+ * ppreview's copy of the router health check, mounted over `/healthcheck.sh`
+ * by the router compose override. See `templates/router-healthcheck.sh`.
+ */
+export const ROUTER_HEALTHCHECK = "/home/ddev/.ddev/router-healthcheck.ppreview.sh";
+
 /** Name of the DNS-01 resolver the agent adds to Traefik. */
 export const DNS_RESOLVER = "acme-dns";
 
@@ -471,6 +478,13 @@ tls:
  * lego reads the credentials from the router container's environment, so
  * they cannot be passed through a config file.
  *
+ * The volume mounts ppreview's health check over DDEV's. DDEV's counts the
+ * routers Traefik loaded, and Traefik loads one copy of DDEV's fallback
+ * routers for each entry point that has ppreview's middlewares: the count
+ * never matched, and each `ddev start` waited 60 seconds for the router.
+ * `ddev start` runs `/healthcheck.sh` itself, so the file must be replaced,
+ * not only the compose `healthcheck.test`.
+ *
  * DDEV merges `~/.ddev/router-compose.*.yaml` over its own template with the
  * Compose rules (a later file replaces a single value such as `restart`) and
  * recreates the container from the result, on the next `ddev start` that
@@ -484,11 +498,13 @@ ${entries.map(([key, value]) => `      - "${key}=${escapeYamlDouble(value)}"`).j
 `
     : "";
 
-  return `# ppreview: ddev-router restart policy and DNS-01 provider credentials
+  return `# ppreview: ddev-router restart policy, health check and DNS-01 provider credentials
 # Can contain secrets — this file is mode 600.
 services:
   ddev-router:
     restart: unless-stopped
+    volumes:
+      - "${ROUTER_HEALTHCHECK}:/healthcheck.sh:ro"
 ${environment}`;
 }
 
@@ -669,8 +685,10 @@ export function configureTraefik(
 
   info(`Entry points: http-${routerPorts.http}, http-${routerPorts.https} (web) plus tool ports`);
 
-  // Written on every server: it carries the router restart policy, and the
-  // provider credentials only where the wildcard certificate needs them
+  // Written on every server: it carries the router restart policy and the
+  // health check mount, and the provider credentials only where the wildcard
+  // certificate needs them
+  writeRouterHealthcheck(io);
   writeRouterComposeOverride(resolver ? tls.dnsEnv : {}, io);
 
   if (resolver) {
@@ -788,4 +806,17 @@ export function writeRouterComposeOverride(
     silent: true,
   });
   io.writeFile(ROUTER_COMPOSE_OVERRIDE, buildRouterComposeOverride(env));
+}
+
+/**
+ * Write ppreview's router health check, which the router compose override
+ * mounts over DDEV's.
+ *
+ * Mode 755: Docker keeps the mode of a bind-mounted file, and the router runs
+ * the script directly.
+ */
+export function writeRouterHealthcheck(io: SetupIo = nodeIo): void {
+  io.writeFile(ROUTER_HEALTHCHECK, ROUTER_HEALTHCHECK_SCRIPT);
+  io.exec(`chown ddev:ddev ${ROUTER_HEALTHCHECK}`, { silent: true });
+  io.exec(`chmod 755 ${ROUTER_HEALTHCHECK}`, { silent: true });
 }

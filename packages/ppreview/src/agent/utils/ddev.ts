@@ -195,6 +195,7 @@ export async function getProjectInfo(
       phpVersion: raw.php_version,
       // DDEV only describes a database when the project has one
       dbType: raw.dbinfo?.database_type,
+      routerStatus: raw.router_status,
     };
   } catch {
     return undefined;

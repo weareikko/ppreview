@@ -97,7 +97,10 @@ export const nodeProjectStartIo: ProjectStartIo = {
  *    When another process is starting it (the waiting page, an upgrade),
  *    wait until that start ends. Refuse a project that
  *    `ppreview agent destroy` is removing.
- * 2. When DDEV shows the project running, keep it as it is.
+ * 2. When DDEV shows the project running and ddev-router healthy, keep it
+ *    as it is. A running project without its router is not reachable: the
+ *    project containers stay up when the router is removed, and only
+ *    `ddev start` creates the router again.
  * 3. Else stop the least recently used projects over max_running_projects,
  *    then run `ddev start` in the project directory.
  * 4. Set the status "running" and the last access to now, or "stopped"
@@ -122,11 +125,17 @@ export async function startProjectForDeploy(
 
   await claimStart(name, io);
 
-  if ((await getProjectInfo(name, io.run))?.status === "running") {
+  const info = await getProjectInfo(name, io.run);
+
+  if (info?.status === "running" && info.routerStatus === "healthy") {
     console.log(`${name} is already running`);
     updateProjectAccess(name);
     setProjectStatus(name, "running");
     return;
+  }
+
+  if (info?.status === "running") {
+    console.log(`${name} is running, but ddev-router is ${info.routerStatus ?? "unknown"}`);
   }
 
   const projects = loadProjectList(config.projectListPath);

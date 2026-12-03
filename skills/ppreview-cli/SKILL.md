@@ -40,7 +40,7 @@ Steps on the server, in this order:
 
 1. Cancel a removal that `ppreview destroy --delay` scheduled (`ppreview agent destroy <project> --cancel`).
 2. Clone the repository at `--branch`, or fetch and check out the branch when the clone exists. The first clone writes `.ddev/config.local.yaml` with the project name and the router ports of the server.
-3. `ppreview agent start-project <project>`, unless `--no-start` is set. The agent applies `max_running_projects`, runs `ddev start` unless the project runs, and records the project as running, so the idle sweep stops it after `idle_timeout`.
+3. `ppreview agent start-project <project>`, unless `--no-start` is set. The agent applies `max_running_projects`, runs `ddev start` unless the project runs with a healthy `ddev-router`, and records the project as running, so the idle sweep stops it after `idle_timeout`.
 4. `--before-script`, on the server, outside the container.
 5. Rsync each `--sync` path. A directory is mirrored with `--delete`. A path that does not exist stops the deploy.
 6. `--create-script`, on the server, only on the deploy that created the project.
