@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file. Each pull r
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.3.1 - 2026-12-03
+
+### Fixed
+
+- **Agent**: `ddev start` no longer waits 60 seconds for `ddev-router`, and no longer fails with "ddev-router failed to become ready after 60.0s". DDEV's router health check compares the routers in its config files with the routers that Traefik loaded, and Traefik loads one copy of DDEV's fallback routers for each entry point that has the ppreview middlewares: the counts never matched, so each check waited its full timeout. The router compose override now mounts ppreview's copy of the health check (`/home/ddev/.ddev/router-healthcheck.ppreview.sh`), which counts each router definition once. Migration `0027__router_healthcheck` writes it on existing servers and copies it into the running router, with no restart ([#132])
+- **Agent**: `ppreview agent start-project` runs `ddev start` for a running project when `ddev-router` does not exist or is not healthy. The project containers stay up when the router is removed, so DDEV still shows the project running, but no request reaches it. Before, the command kept the project as it was, and only `ddev start` created the router again ([#132])
+
+[#132]: https://github.com/weareikko/ppreview/pull/132
+
 ## 0.3.0 - 2026-12-02
 
 ### Added
