@@ -50,8 +50,10 @@ describe("createUpgradeTimer", () => {
 });
 
 describe("migration 0026__upgrade_timer", () => {
-  it("is registered last", () => {
-    expect(ALL_MIGRATIONS.at(-1)?.id).toBe("0026__upgrade_timer");
+  it("is registered after 0025", () => {
+    const ids = ALL_MIGRATIONS.map((m) => m.id);
+
+    expect(ids.indexOf("0026__upgrade_timer")).toBe(ids.indexOf("0025__purge_trafic_volume_files") + 1);
   });
 
   it("installs and enables the timer on a server without it", () => {

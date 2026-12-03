@@ -640,7 +640,8 @@ the challenge record to propagate before Let's Encrypt looks for it.
 |------|---------|
 | `~/.ddev/traefik/static_config.ppreview.yaml` | The `acme-dns` resolver, its storage and the DNS challenge settings |
 | `~/.ddev/traefik/custom-global-config/0-ppreview-tls.yaml` | The default TLS store asking for `<tld>` and `*.<tld>` |
-| `~/.ddev/router-compose.ppreview.yaml` | The provider credentials on the router container. The file exists on every server: it also gives the router `restart: unless-stopped` |
+| `~/.ddev/router-compose.ppreview.yaml` | The provider credentials on the router container. The file exists on every server: it also gives the router `restart: unless-stopped`, and mounts `router-healthcheck.ppreview.sh` over `/healthcheck.sh` |
+| `~/.ddev/router-healthcheck.ppreview.sh` | ppreview's copy of DDEV's router health check (from `ddev-traefik-router` v1.25.6). DDEV's script counts the routers that Traefik loaded, and Traefik loads one copy of DDEV's fallback routers per entry point with ppreview's middlewares, so the count never matched and each `ddev start` waited 60 seconds. This copy counts each router definition once. Servers set up before get it from migration `0027__router_healthcheck` |
 
 The `0-` prefix is load-bearing. Traefik's file provider keeps the **first**
 `tls.stores.default` it reads in directory order and logs "TLS store default

@@ -29,6 +29,7 @@ import {
 } from "./0024__rename_from_trafic.js";
 import { migration0025PurgeTraficVolumeFiles } from "./0025__purge_trafic_volume_files.js";
 import { migration0026UpgradeTimer } from "./0026__upgrade_timer.js";
+import { migration0027RouterHealthcheck } from "./0027__router_healthcheck.js";
 
 /** Path to the persisted migration state file */
 export const MIGRATIONS_STATE_FILE = "/etc/ppreview/.migrations.json";
@@ -66,6 +67,7 @@ export const ALL_MIGRATIONS: Migration[] = [
   migration0023RouterRestartPolicy,
   migration0025PurgeTraficVolumeFiles,
   migration0026UpgradeTimer,
+  migration0027RouterHealthcheck,
 ];
 
 // ---------------------------------------------------------------------------
