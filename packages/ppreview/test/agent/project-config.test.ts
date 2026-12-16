@@ -1,10 +1,12 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync, utimesSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   loadProjectConfig,
   shouldNeverStop,
   getIdleTimeoutMs,
+  createProjectConfigReader,
 } from "../../src/agent/utils/project-config.js";
 
 const TEST_DIR = "/tmp/ppreview-test-project";
@@ -139,5 +141,50 @@ describe("getIdleTimeoutMs", () => {
 
   it("parses seconds", () => {
     expect(getIdleTimeoutMs({ idle_timeout: "45s" })).toBe(45 * 1000);
+  });
+});
+
+describe("createProjectConfigReader", () => {
+  let dir: string;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "ppreview-config-reader-"));
+    mkdirSync(join(dir, ".ddev"));
+  });
+
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const write = (content: string, mtime: number) => {
+    const path = join(dir, ".ddev", "config.ppreview.yaml");
+    writeFileSync(path, content);
+    utimesSync(path, mtime, mtime);
+  };
+
+  it("returns undefined for an unknown project or a project without config", () => {
+    const reader = createProjectConfigReader((name) => (name === "app" ? dir : undefined));
+    expect(reader.get("other")).toBeUndefined();
+    expect(reader.get("app")).toBeUndefined();
+  });
+
+  it("reads a config that a deploy adds or changes after the first lookup", () => {
+    const reader = createProjectConfigReader(() => dir);
+    expect(reader.get("app")).toBeUndefined();
+
+    write("auth_policy: allow\n", 1_000);
+    expect(reader.get("app")).toEqual({ auth_policy: "allow" });
+
+    write("auth_policy: allow\nidle_timeout: never\n", 2_000);
+    expect(reader.get("app")).toEqual({ auth_policy: "allow", idle_timeout: "never" });
+  });
+
+  it("forgets a config whose file is removed", () => {
+    const reader = createProjectConfigReader(() => dir);
+    write("auth_policy: allow\n", 1_000);
+    expect(reader.get("app")).toBeDefined();
+
+    rmSync(join(dir, ".ddev", "config.ppreview.yaml"));
+    expect(reader.get("app")).toBeUndefined();
   });
 });

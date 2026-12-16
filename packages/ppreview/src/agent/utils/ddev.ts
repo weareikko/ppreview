@@ -1,4 +1,5 @@
-import { readFileSync, existsSync, watch } from "node:fs";
+import { readFileSync, existsSync, watch, type FSWatcher } from "node:fs";
+import { basename, dirname } from "node:path";
 import { execFile, spawn } from "node:child_process";
 import type { DdevProject } from "../types.js";
 
@@ -102,21 +103,38 @@ export function getProjectFromHostname(
 
 /**
  * Watch project_list.yaml for changes
+ *
+ * Watches the directory, not the file. DDEV writes a new file and renames it
+ * over the old one, and a watch on the file follows the old inode: it saw the
+ * first replacement as a "rename" event, which was ignored, then never fired
+ * again. The agent kept the project list of the day it started, so a new
+ * preview was unknown to forward auth and got the default policy (seen on a
+ * real server: a project with `auth_policy: allow` answered 401).
  */
 export function watchProjectList(
   projectListPath: string,
   onChange: () => void,
-): void {
+): FSWatcher | undefined {
   if (!existsSync(projectListPath)) {
     console.warn(`Project list not found: ${projectListPath}`);
-    return;
+    return undefined;
   }
 
-  watch(projectListPath, (eventType) => {
-    if (eventType === "change") {
+  const name = basename(projectListPath);
+
+  const watcher = watch(dirname(projectListPath), (_eventType, filename) => {
+    // Some platforms give no file name: reloading once too often is harmless
+    if (!filename || filename === name) {
       onChange();
     }
   });
+
+  // An "error" event without a listener would stop the agent
+  watcher.on("error", (error) => {
+    console.error(`Watch on ${projectListPath} failed:`, error);
+  });
+
+  return watcher;
 }
 
 /**
