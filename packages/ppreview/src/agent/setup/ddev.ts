@@ -447,8 +447,27 @@ export function readAuthenticatedPorts(io: SetupIo = nodeIo): string[] {
  * directory order and logs "TLS store default already configured, skipping"
  * for every later file. DDEV writes an empty one in `default_config.yaml`,
  * so this has to be read first — hence the `0-` prefix on the file name.
+ *
+ * `domains` (`[tls] domains`) are the other domains of the projects, the
+ * ones a `project_tld` or an `additional_fqdns` entry gives. A store has
+ * one `defaultGeneratedCert` with one `domain` (one `main` and its
+ * `sans`), so each domain and its wildcard become more names of the same
+ * certificate. Traefik asks for it in one ACME order: when the provider
+ * cannot write the TXT record of one name, the order fails, and Traefik keeps
+ * serving the certificate it had before from `acme-dns.json`.
  */
-export function buildTlsStoreConfig(tld: string): string {
+export function buildTlsStoreConfig(tld: string, domains: string[] = []): string {
+  const names = [`*.${tld}`];
+
+  for (const domain of domains) {
+    if (domain === tld) continue;
+    names.push(domain, `*.${domain}`);
+  }
+
+  const sans = [...new Set(names)]
+    .map((name) => `            - "${escapeYamlDouble(name)}"\n`)
+    .join("");
+
   return `# ppreview: wildcard certificate served to every host without its own
 #
 # Read before DDEV's default_config.yaml — Traefik keeps the first default
@@ -461,8 +480,7 @@ tls:
         domain:
           main: "${escapeYamlDouble(tld)}"
           sans:
-            - "*.${escapeYamlDouble(tld)}"
-`;
+${sans}`;
 }
 
 /**
@@ -777,10 +795,74 @@ function readWildcardTld(configured: string | undefined, io: SetupIo): string {
 
 /** Write the wildcard TLS store. */
 function writeWildcardFiles(tls: TlsConfig, tld: string, io: SetupIo): void {
-  io.writeFile(TLS_STORE_CONFIG, buildTlsStoreConfig(tld));
+  io.writeFile(TLS_STORE_CONFIG, buildTlsStoreConfig(tld, tls.domains));
   io.exec(`chown ddev:ddev ${TLS_STORE_CONFIG}`, { silent: true });
 
-  success(`Wildcard certificate: *.${tld} via the ${tls.dnsProvider} DNS-01 provider`);
+  const domains = [tld, ...(tls.domains ?? []).filter((domain) => domain !== tld)];
+  success(
+    `Wildcard certificate: ${domains.map((domain) => `*.${domain}`).join(", ")} via the ${tls.dnsProvider} DNS-01 provider`,
+  );
+}
+
+/** What applyTlsStore did. */
+export type ApplyTlsStoreResult = "skipped" | "unchanged" | "dry-run" | "written" | "applied";
+
+/**
+ * Write the default TLS store again when `[tls] domains` changed, and push
+ * it into the running router.
+ *
+ * `ppreview agent upgrade` runs this at each run, so a changed list of
+ * domains reaches Traefik without a setup run. Only the store changes: the
+ * resolver and the credentials stay as they are, so the router is not
+ * recreated. DDEV copies `custom-global-config/` into the router at each
+ * `ddev start`, and starting a running project is enough for that. With no
+ * running project, the next start applies it.
+ *
+ * Does nothing without a DNS provider, or before the store exists: setup and
+ * migration 0016 write it the first time, with the resolver it needs.
+ */
+export function applyTlsStore(
+  io: SetupIo = nodeIo,
+  tls: TlsConfig = loadConfig().tls,
+  dryRun = false,
+): ApplyTlsStoreResult {
+  if (!tls.dnsProvider || !io.fileExists(TLS_STORE_CONFIG)) {
+    info("No wildcard certificate configured — skipping");
+    return "skipped";
+  }
+
+  const tld = readProjectTld(io) || loadConfig().tld;
+
+  if (!tld) {
+    info("No project TLD in DDEV — skipping");
+    return "skipped";
+  }
+
+  const wanted = buildTlsStoreConfig(tld, tls.domains);
+
+  if (io.readFile(TLS_STORE_CONFIG) === wanted) {
+    success("TLS store up to date");
+    return "unchanged";
+  }
+
+  if (dryRun) {
+    info(`Would write ${TLS_STORE_CONFIG} for: ${[tld, ...(tls.domains ?? [])].join(", ")}`);
+    return "dry-run";
+  }
+
+  writeWildcardFiles(tls, tld, io);
+
+  const project = findRunningProject(io);
+
+  if (!project) {
+    info("No running project — the next project start applies the TLS store");
+    return "written";
+  }
+
+  io.exec(`su - ddev -c 'DDEV_NONINTERACTIVE=true ddev start ${project}'`, { silent: true });
+  success(`TLS store pushed to the router (ddev start ${project})`);
+
+  return "applied";
 }
 
 /** Remove the wildcard TLS store where no DNS provider is configured. */

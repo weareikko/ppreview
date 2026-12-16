@@ -83,7 +83,7 @@ sudo ppreview agent upgrade
 sudo ppreview agent upgrade --auto --dry-run   # versions that the weekly timer would install
 ```
 
-Steps: install the selected `ppreview` version from npm (`npm install -g ppreview@<version>`), run the pending migrations, install the selected `ddev` apt version (`apt-get install -y ddev=<version>`), restart the running DDEV projects when the DDEV version changed, restart the `ppreview-agent` service. An npm or apt failure is only a warning: the upgrade skips that part and continues.
+Steps: install the selected `ppreview` version from npm (`npm install -g ppreview@<version>`), run the pending migrations, apply a changed `[tls] domains` list (at each run), install the selected `ddev` apt version (`apt-get install -y ddev=<version>`), restart the running DDEV projects when the DDEV version changed, restart the `ppreview-agent` service. An npm or apt failure is only a warning: the upgrade skips that part and continues.
 
 - Version selection: only stable `MAJOR.MINOR.PATCH` versions, never a prerelease. Without `--auto`: the highest newer version. With `--auto`: the highest newer version with the same major (1.x and later), or with the same minor (0.x, where a breaking change gives a minor bump). `0.2.3` goes to `0.2.5`, never to `0.3.0`; DDEV `1.24.3` goes to the highest `1.x.y`, never to `2.0.0`. ppreview versions come from `npm view ppreview versions --json`, DDEV versions from `apt-cache madison ddev`.
 - Lock: one upgrade at a time, with `flock` on `/run/ppreview-upgrade.lock`. When another upgrade holds it, `--auto` exits with code 0 and a manual upgrade exits with code 1; neither changes anything.
@@ -223,6 +223,7 @@ Edit `/etc/ppreview/config.toml` as root, then `sudo systemctl restart ppreview-
 | `[auth] basic_auth` | `[]` | `"user:password"` strings, or `{ username, password }` tables |
 | `[[auth.rules]]` | none | `match` (hostname glob), `policy`, optional `tokens` and `allowed_ips`. First match wins, after the global `allowed_ips` |
 | `[tls] dns_provider`, `ca_server`, `[tls.dns_env]` | none | Wildcard certificate through DNS-01. A restart does not apply a change: migration `0016__wildcard_dns_challenge` applies a first `[tls]` on a server set up before it (`sudo ppreview agent upgrade`); otherwise run `sudo ppreview agent setup` again with the flags of the first run |
+| `[tls] domains` | none | Other domains of the projects (a `project_tld`, `additional_fqdns`), for example `["example.org"]`. Each adds `<domain>` and `*.<domain>` to the certificate of `<tld>` (one ACME order for all names). Without `*.`. Needs `dns_provider`. Apply a change with `sudo ppreview agent upgrade`: it writes the TLS store and runs `ddev start` on one running project |
 
 Example:
 
@@ -249,7 +250,7 @@ match = "*.public.*"
 policy = "allow"
 ```
 
-Validation errors that stop `start` and `destroy`: `tld is required`, `port must be between 1 and 65535`, `max_running_projects must be a whole number, 0 or more`, `auth.default_policy must be ...`, `backup.dir must be an absolute path`, `backup.dir must not be projects_dir, be inside it or contain it`, `backup.retain_days must be a whole number of 1 or more`, and errors on `tls.dns_env` keys.
+Validation errors that stop `start` and `destroy`: `tld is required`, `port must be between 1 and 65535`, `max_running_projects must be a whole number, 0 or more`, `auth.default_policy must be ...`, `backup.dir must be an absolute path`, `backup.dir must not be projects_dir, be inside it or contain it`, `backup.retain_days must be a whole number of 1 or more`, errors on `tls.dns_env` keys, and errors on `tls.domains` (`tls.domains needs tls.dns_provider ...`, `tls.domains: write "example.org" instead of "*.example.org" ...`, `tls.domains: "..." is not a lower-case domain name`).
 
 ## `max_running_projects`
 
@@ -272,6 +273,15 @@ idle_timeout: never  # or a duration such as 2h
 - `idle_timeout` replaces the global value for this project, shorter or longer. The idle sweep reads it at each check.
 - `auth_policy` replaces only `default_policy`. The global `allowed_ips` and a matching `[[auth.rules]]` still apply first. The agent reads it when it starts and when DDEV's `project_list.yaml` changes; after a change, restart the service.
 
+## Project hostnames
+
+Forward auth, the access log and the waiting page find the project from the hostname. The agent reads `.ddev/config.yaml`, then each `.ddev/config.*.yaml` in lexicographic order, like DDEV: `name`, `project_tld`, `additional_hostnames`, `additional_fqdns`. A later file adds its list items; a file with `override_config: true` replaces the lists it sets.
+
+- Hostnames: `<name>.<tld>`, `<h>.<tld>` for each additional hostname, each FQDN as it is. `<tld>` is `project_tld`, else the global `tld`.
+- `*.demo` matches one label: `a.demo.<tld>`, not `demo.<tld>` or `a.b.demo.<tld>`. An exact hostname comes first.
+- A deploy that changes the DDEV config applies in about 2 seconds, without a restart.
+- HTTPS for a project TLD or an FQDN: add its domain to `[tls] domains`.
+
 ## Troubleshooting
 
 | Symptom | Check and fix |
@@ -289,6 +299,7 @@ idle_timeout: never  # or a duration such as 2h
 | `The backup timed out ...` | Run again with a larger `--timeout`, for example `1h` |
 | `Cannot write to the backup directory` | Put `[backup] dir` in `/var/backups/ppreview`, `/home/ddev` (not `projects_dir`) or `/var/lib/ppreview`, owned by `ddev` |
 | Certificate warning on previews | `sudo ppreview agent audit`. Without `--email` at setup, projects use mkcert. Per-host certificates are limited to 50 new ones per domain per week; use `[tls]` for one wildcard |
+| A project with its own TLD, a wildcard hostname or an FQDN asks for a password, or shows "Project not found" | The host is not in the project's `.ddev/config*.yaml` (`project_tld`, `additional_hostnames`, `additional_fqdns`). A wildcard matches one label only. For a certificate warning on such a host, add its domain to `[tls] domains`, run `sudo ppreview agent upgrade`, then `sudo ppreview agent audit` (`Certificate for <domain>`) |
 | `Unable to parse Unattended-Upgrade::Allowed-Origins` in `/var/log/unattended-upgrades/unattended-upgrades.log` | No update is installed. Servers set up or upgraded with 0.1.43 to 0.1.52 have this error: run `sudo ppreview agent upgrade` (migration `0021__fix_unattended_upgrades_origins`), then `sudo ppreview agent audit` |
 | An add-on port answers from outside (for example Elasticsearch on 9200) | An older server closes only the tool ports. Run `sudo ppreview agent upgrade` (migration `0022__docker_user_default_deny`). Then `sudo iptables -S PPREVIEW-DOCKER-USER` shows a `DROP` rule after the allowed ports, and `sudo systemctl status ppreview-docker-firewall` is active. Reach an add-on port with an SSH tunnel to `127.0.0.1:<port>` |
 | Mailpit or xhgui answers from outside | Expected since migration `0022__docker_user_default_deny`: the tool ports are open, behind forward auth (allowed IP, basic auth or token). From an IP that is not allowed, without credentials or token, the answer is 401. If it is 200, check `default_policy` and `allowed_ips` |

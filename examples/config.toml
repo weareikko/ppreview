@@ -70,6 +70,12 @@ retain_days = 14
 # certificates are untrusted, but a wrong token then costs no quota.
 # ca_server = "https://acme-staging-v02.api.letsencrypt.org/directory"
 #
+# Other domains of the projects: a project_tld or additional_fqdns of a
+# DDEV config. Each one adds <domain> and *.<domain> to the certificate of
+# <tld>. Write them without "*.". Needs dns_provider, and a token that can
+# write the TXT records of each domain.
+# domains = ["example.org"]
+#
 # Credentials the provider reads. Passed to the ddev-router container
 # through /home/ddev/.ddev/router-compose.ppreview.yaml, which is mode 600.
 # [tls.dns_env]

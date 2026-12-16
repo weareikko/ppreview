@@ -28,6 +28,7 @@ import {
   request,
   defaultAuth,
 } from "./helpers/fake-server-deps.js";
+import { HostnameIndex } from "../../src/agent/utils/hostnames.js";
 
 console.log = () => {};
 console.error = () => {};
@@ -645,5 +646,70 @@ describe("reconcileStatusesAtStart", () => {
 
     await expect(reconcileStatusesAtStart(listing({}, false))).resolves.toEqual([]);
     expect(getProject("app")?.status).toBe("running");
+  });
+});
+
+describe("hostnames from the DDEV config", () => {
+  /** Fake deps whose hostname index reads a fixed DDEV config for "acme". */
+  function depsWithConfig(options: Parameters<typeof createFakeDeps>[0] = {}) {
+    const fake = createFakeDeps(options);
+
+    fake.deps.hostnameIndex = new HostnameIndex(new Map([["acme", "/www/acme"]]), "previews.example.com", {
+      readConfig: () => ({
+        projectTld: "example.org",
+        additionalHostnames: ["*.demo"],
+        additionalFqdns: ["acme.example.net"],
+      }),
+      fingerprint: () => "",
+    });
+
+    return fake;
+  }
+
+  it("applies the project's policy and logs the access on a wildcard host", () => {
+    const { deps, recorded } = depsWithConfig({ projectPolicies: { acme: "allow" } });
+    const out = captureResponse();
+
+    handleAuth(
+      request({ "x-forwarded-host": "one.demo.example.org", "x-forwarded-uri": "/shop" }),
+      out.res,
+      deps,
+    );
+
+    expect(out.status()).toBe(200);
+    expect(recorded.accessed).toEqual(["acme"]);
+    expect(recorded.logged).toEqual([{ project: "acme", path: "/shop", ip: "172.18.0.5" }]);
+  });
+
+  it("applies the project's policy on an additional FQDN", () => {
+    const { deps } = depsWithConfig({ projectPolicies: { acme: "allow" } });
+    const out = captureResponse();
+
+    handleAuth(request({ "x-forwarded-host": "acme.example.net" }), out.res, deps);
+
+    expect(out.status()).toBe(200);
+  });
+
+  it("does not match more than one label in place of the wildcard", () => {
+    const { deps, recorded } = depsWithConfig({ projectPolicies: { acme: "allow" } });
+    const out = captureResponse();
+
+    handleAuth(request({ "x-forwarded-host": "a.b.demo.example.org" }), out.res, deps);
+
+    // The global policy: basic auth, no credentials
+    expect(out.status()).toBe(401);
+    expect(recorded.accessed).toEqual([]);
+  });
+
+  it("shows the waiting page and starts the project for a wildcard host", async () => {
+    const { deps, recorded } = depsWithConfig();
+    const out = captureResponse();
+
+    await handleErrors(request({ "x-forwarded-host": "one.demo.example.org" }), out.res, deps);
+    await settle();
+
+    expect(out.status()).toBe(503);
+    expect(out.body()).toContain("one.demo.example.org");
+    expect(recorded.started).toEqual(["acme"]);
   });
 });

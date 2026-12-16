@@ -57,6 +57,11 @@ export interface TlsConfig {
   caServer?: string;
   /** Credentials the lego provider reads, passed to the router container. */
   dnsEnv: Record<string, string>;
+  /**
+   * Other domains for the default certificate, next to the TLD: each one
+   * adds `<domain>` and `*.<domain>`. Needs `dnsProvider`.
+   */
+  domains?: string[];
 }
 
 /**

@@ -115,6 +115,8 @@ describe("runUpgrade", () => {
     reExeced: string[][];
     locks: number;
     migrated: boolean[];
+    /** Each TLS store check, as its dryRun */
+    tlsApplied: boolean[];
     restarted: boolean[];
     /** Each DDEV install, as [version, dryRun] */
     ddevInstalled: [string, boolean][];
@@ -134,6 +136,7 @@ describe("runUpgrade", () => {
       reExeced: [],
       locks: 0,
       migrated: [],
+      tlsApplied: [],
       restarted: [],
       ddevInstalled: [],
       ddevListed: [],
@@ -168,6 +171,7 @@ describe("runUpgrade", () => {
         recorded.migrated.push(dryRun);
         recorded.order.push("migrations");
       },
+      applyTlsStore: (dryRun) => void recorded.tlsApplied.push(dryRun),
       ddevVersion: () => "1.25.4",
       listDdevVersions: (dryRun) => {
         recorded.ddevListed.push(dryRun);
@@ -407,6 +411,41 @@ describe("runUpgrade", () => {
     runUpgrade({}, io);
 
     expect(recorded.order).toEqual(["migrations", "ddev", "restart"]);
+  });
+
+  it("applies the TLS store after the migrations, at each run", () => {
+    // 0016 writes the store the first time; a changed [tls] domains list is
+    // applied without a new version
+    const order: string[] = [];
+    const { io, recorded } = fakeIo({
+      runPendingMigrations: () => void order.push("migrations"),
+      applyTlsStore: (dryRun) => void order.push(`tls ${dryRun}`),
+      installDdevVersion: () => void order.push("ddev"),
+    });
+
+    runUpgrade({}, io);
+
+    expect(order).toEqual(["migrations", "tls false", "ddev"]);
+    expect(recorded.restarted).toEqual([false]);
+  });
+
+  it("passes dry-run to the TLS store step", () => {
+    const { io, recorded } = fakeIo();
+
+    runUpgrade({ dryRun: true }, io);
+
+    expect(recorded.tlsApplied).toEqual([true]);
+  });
+
+  it("warns on a failed TLS store step and still restarts the service", () => {
+    const { io, recorded } = fakeIo({
+      applyTlsStore: () => {
+        throw new Error("cannot write");
+      },
+    });
+
+    expect(runUpgrade({}, io)).toBe("done");
+    expect(recorded.restarted).toEqual([false]);
   });
 
   it("installs the exact highest DDEV version of the same major with auto", () => {
