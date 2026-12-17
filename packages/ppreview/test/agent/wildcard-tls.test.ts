@@ -6,6 +6,7 @@ import {
   buildStaticConfig,
   buildTlsStoreConfig,
   buildRouterComposeOverride,
+  applyTlsStore,
   configureTraefik,
   readLetsEncryptSettings,
   readProjectTld,
@@ -14,7 +15,7 @@ import {
 } from "../../src/agent/setup/ddev.js";
 import { createAgentConfig } from "../../src/agent/setup/agent.js";
 import { warnIfWildcardNotApplied } from "../../src/agent/utils/tls.js";
-import { hasCertificateFor } from "../../src/agent/setup/audit.js";
+import { certificateCovers, hasCertificateFor } from "../../src/agent/setup/audit.js";
 import {
   findRouterContainer,
   runWildcardMigration,
@@ -620,5 +621,243 @@ describe("migration 0016", () => {
 
     expect(io.written(TLS_STORE_CONFIG)).toContain("previews.example.com");
     expect(io.ran("ddev start")).toBe(false);
+  });
+});
+
+describe("[tls] domains", () => {
+  const STORE_FOR_TLD = buildTlsStoreConfig("previews.example.com");
+
+  describe("buildTlsStoreConfig", () => {
+    it("adds each domain and its wildcard to the certificate of the TLD", () => {
+      const config = buildTlsStoreConfig("previews.example.com", ["example.org", "demo.example.net"]);
+
+      expect(config).toContain('main: "previews.example.com"');
+      expect(config).toContain(
+        [
+          "          sans:",
+          '            - "*.previews.example.com"',
+          '            - "example.org"',
+          '            - "*.example.org"',
+          '            - "demo.example.net"',
+          '            - "*.demo.example.net"',
+          "",
+        ].join("\n"),
+      );
+    });
+
+    it("leaves out the TLD and a domain listed twice", () => {
+      const config = buildTlsStoreConfig("previews.example.com", [
+        "previews.example.com",
+        "example.org",
+        "example.org",
+      ]);
+
+      expect(config.match(/"\*\.example\.org"/g)).toHaveLength(1);
+      expect(config.match(/"\*\.previews\.example\.com"/g)).toHaveLength(1);
+    });
+
+    it("writes the same file as before without domains", () => {
+      // An existing server sees no change, so an upgrade pushes nothing
+      expect(buildTlsStoreConfig("previews.example.com", [])).toBe(STORE_FOR_TLD);
+      expect(STORE_FOR_TLD.endsWith('          sans:\n            - "*.previews.example.com"\n')).toBe(true);
+    });
+  });
+
+  describe("loadConfig and validateConfig", () => {
+    let dir = "";
+
+    beforeEach(() => {
+      dir = mkdtempSync(join(tmpdir(), "ppreview-tls-domains-"));
+    });
+
+    afterEach(() => {
+      rmSync(dir, { recursive: true, force: true });
+    });
+
+    function load(body: string) {
+      const path = join(dir, "config.toml");
+      writeFileSync(path, `tld = "previews.example.com"\n${body}\n`);
+      return loadConfig(path);
+    }
+
+    it("reads the list", () => {
+      const config = load(['[tls]', 'dns_provider = "cloudflare"', 'domains = ["example.org"]'].join("\n"));
+
+      expect(config.tls.domains).toEqual(["example.org"]);
+      expect(validateConfig(config)).toEqual([]);
+    });
+
+    it("has no list by default", () => {
+      expect(load('[tls]\ndns_provider = "cloudflare"').tls.domains).toBeUndefined();
+    });
+
+    it("rejects a list without a DNS provider", () => {
+      const config = load(['[tls]', 'domains = ["example.org"]'].join("\n"));
+
+      expect(validateConfig(config)).toContain(
+        "tls.domains needs tls.dns_provider: only a DNS-01 challenge can issue a wildcard certificate",
+      );
+    });
+
+    it("rejects a wildcard, a name that is not a domain, and a value that is not a list", () => {
+      const errors = (domains: string) =>
+        validateConfig(load(['[tls]', 'dns_provider = "cloudflare"', `domains = ${domains}`].join("\n")));
+
+      expect(errors('["*.example.org"]')).toContain(
+        'tls.domains: write "example.org" instead of "*.example.org", the wildcard is added for you',
+      );
+      expect(errors('["Example.org"]')).toContain('tls.domains: "Example.org" is not a lower-case domain name');
+      expect(errors('["localhost"]')).toContain('tls.domains: "localhost" is not a lower-case domain name');
+      expect(errors('[1]')).toContain("tls.domains must be a list of domain names");
+      expect(errors('"example.org"')).toContain("tls.domains must be a list of domain names");
+    });
+  });
+
+  describe("configureTraefik", () => {
+    it("writes the domains into the TLS store", () => {
+      const io = createFakeIo({ output: { [GLOBAL_CONFIG]: LETS_ENCRYPT_ON } });
+
+      configureTraefik(
+        { tls: { dnsProvider: "cloudflare", dnsEnv: {}, domains: ["example.org"] } },
+        io,
+      );
+
+      expect(io.written(TLS_STORE_CONFIG)).toContain('- "*.example.org"');
+    });
+  });
+
+  describe("applyTlsStore", () => {
+    const tls = { dnsProvider: "cloudflare", dnsEnv: {}, domains: ["example.org"] };
+    const running = JSON.stringify({ raw: [{ name: "preview-1", status: "running" }] });
+
+    it("does nothing without a DNS provider", () => {
+      const io = createFakeIo({ files: { [TLS_STORE_CONFIG]: STORE_FOR_TLD } });
+
+      expect(applyTlsStore(io, { dnsEnv: {}, domains: ["example.org"] })).toBe("skipped");
+      expect(io.writes.size).toBe(0);
+    });
+
+    it("does nothing before setup or migration 0016 wrote the store", () => {
+      const io = createFakeIo({ output: { [GLOBAL_CONFIG]: LETS_ENCRYPT_ON } });
+
+      expect(applyTlsStore(io, tls)).toBe("skipped");
+      expect(io.writes.size).toBe(0);
+    });
+
+    it("does nothing when the store already asks for the domains", () => {
+      const io = createFakeIo({
+        output: { [GLOBAL_CONFIG]: LETS_ENCRYPT_ON, "ddev list -j": running },
+        files: { [TLS_STORE_CONFIG]: buildTlsStoreConfig("previews.example.com", ["example.org"]) },
+      });
+
+      expect(applyTlsStore(io, tls)).toBe("unchanged");
+      expect(io.writes.size).toBe(0);
+      expect(io.ran("ddev start")).toBe(false);
+    });
+
+    it("writes the store and starts a running project to push it", () => {
+      const io = createFakeIo({
+        output: { [GLOBAL_CONFIG]: LETS_ENCRYPT_ON, "ddev list -j": running },
+        files: { [TLS_STORE_CONFIG]: STORE_FOR_TLD },
+      });
+
+      expect(applyTlsStore(io, tls)).toBe("applied");
+      expect(io.written(TLS_STORE_CONFIG)).toContain('- "*.example.org"');
+      expect(io.ran("ddev start preview-1")).toBe(true);
+      // The credentials did not change: the router is not recreated
+      expect(io.ran("docker rm")).toBe(false);
+    });
+
+    it("writes the store for the next start when no project runs", () => {
+      const io = createFakeIo({
+        output: { [GLOBAL_CONFIG]: LETS_ENCRYPT_ON },
+        files: { [TLS_STORE_CONFIG]: STORE_FOR_TLD },
+      });
+
+      expect(applyTlsStore(io, tls)).toBe("written");
+      expect(io.written(TLS_STORE_CONFIG)).toContain('- "*.example.org"');
+      expect(io.ran("ddev start")).toBe(false);
+    });
+
+    it("removes a domain taken out of the list", () => {
+      const io = createFakeIo({
+        output: { [GLOBAL_CONFIG]: LETS_ENCRYPT_ON },
+        files: { [TLS_STORE_CONFIG]: buildTlsStoreConfig("previews.example.com", ["example.org"]) },
+      });
+
+      expect(applyTlsStore(io, { ...tls, domains: [] })).toBe("written");
+      expect(io.written(TLS_STORE_CONFIG)).toBe(STORE_FOR_TLD);
+    });
+
+    it("changes nothing in a dry run", () => {
+      const io = createFakeIo({
+        output: { [GLOBAL_CONFIG]: LETS_ENCRYPT_ON, "ddev list -j": running },
+        files: { [TLS_STORE_CONFIG]: STORE_FOR_TLD },
+      });
+
+      expect(applyTlsStore(io, tls, true)).toBe("dry-run");
+      expect(io.writes.size).toBe(0);
+      expect(io.ran("ddev start")).toBe(false);
+    });
+  });
+
+  describe("warnIfWildcardNotApplied", () => {
+    let dir = "";
+
+    beforeEach(() => {
+      dir = mkdtempSync(join(tmpdir(), "ppreview-warn-domains-"));
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+    });
+
+    afterEach(() => {
+      rmSync(dir, { recursive: true, force: true });
+    });
+
+    function check(store: string, domains: string[]): boolean {
+      const staticPath = join(dir, "static.yaml");
+      const storePath = join(dir, "store.yaml");
+      writeFileSync(staticPath, "certificatesResolvers:\n  acme-dns:\n");
+      writeFileSync(storePath, store);
+
+      return warnIfWildcardNotApplied(
+        {
+          tld: "previews.example.com",
+          tls: { dnsProvider: "cloudflare", dnsEnv: {}, domains },
+        } as Parameters<typeof warnIfWildcardNotApplied>[0],
+        staticPath,
+        storePath,
+      );
+    }
+
+    it("warns when the store does not ask for a listed domain", () => {
+      expect(check(STORE_FOR_TLD, ["example.org"])).toBe(true);
+    });
+
+    it("stays quiet when the store asks for every listed domain", () => {
+      expect(check(buildTlsStoreConfig("previews.example.com", ["example.org"]), ["example.org"])).toBe(false);
+      expect(check(STORE_FOR_TLD, [])).toBe(false);
+    });
+  });
+
+  describe("certificateCovers", () => {
+    const storage = JSON.stringify({
+      "acme-dns": {
+        Certificates: [
+          {
+            domain: {
+              main: "previews.example.com",
+              sans: ["*.previews.example.com", "example.org", "*.example.org"],
+            },
+          },
+        ],
+      },
+    });
+
+    it("finds a name among the other names of a certificate", () => {
+      expect(certificateCovers(storage, "*.example.org")).toBe(true);
+      expect(certificateCovers(storage, "previews.example.com")).toBe(true);
+      expect(certificateCovers(storage, "*.example.net")).toBe(false);
+      expect(certificateCovers("not json", "*.example.org")).toBe(false);
+    });
   });
 });

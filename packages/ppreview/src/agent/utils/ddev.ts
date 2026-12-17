@@ -2,6 +2,7 @@ import { readFileSync, existsSync, watch, type FSWatcher } from "node:fs";
 import { basename, dirname } from "node:path";
 import { execFile, spawn } from "node:child_process";
 import type { DdevProject } from "../types.js";
+import { HostnameIndex, type HostnameSources } from "./hostnames.js";
 
 /** Strip a single pair of surrounding quotes. */
 function unquote(value: string): string {
@@ -75,20 +76,16 @@ export function loadProjectList(
 }
 
 /**
- * Build a hostname -> project name index
+ * Build a hostname -> project name index from the DDEV config of each
+ * project: its own TLD, additional hostnames and FQDNs, wildcards included.
+ * See HostnameIndex.
  */
 export function buildHostnameIndex(
   projects: Map<string, string>,
   tld: string,
-): Map<string, string> {
-  const index = new Map<string, string>();
-
-  for (const [name] of projects) {
-    // Primary hostname: project-name.tld
-    index.set(`${name}.${tld}`, name);
-  }
-
-  return index;
+  sources: Partial<HostnameSources> = {},
+): HostnameIndex {
+  return new HostnameIndex(projects, tld, sources);
 }
 
 /**

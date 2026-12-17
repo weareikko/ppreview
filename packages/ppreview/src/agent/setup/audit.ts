@@ -316,6 +316,12 @@ export function auditWildcardTls(
 
   checks.push(wildcardCertificateCheck(config.tld, io));
 
+  for (const domain of config.tls.domains ?? []) {
+    if (domain !== config.tld) {
+      checks.push(domainCertificateCheck(domain, io));
+    }
+  }
+
   if (io.fileExists(ROUTER_COMPOSE_OVERRIDE)) {
     const mode = io.execSilent(`stat -c '%a' ${ROUTER_COMPOSE_OVERRIDE}`);
     const isSecure = mode === "600";
@@ -372,6 +378,68 @@ function wildcardCertificateCheck(tld: string, io: SetupIo): AuditCheck {
       : `No certificate for ${tld} in Traefik's DNS-01 storage`,
     fix: issued ? undefined : fix,
   };
+}
+
+/**
+ * Look for `*.<domain>` of `[tls] domains` in Traefik's DNS-01 ACME storage.
+ * The default store asks for it as one more name of the TLD certificate.
+ */
+function domainCertificateCheck(domain: string, io: SetupIo): AuditCheck {
+  const name = `Certificate for ${domain}`;
+  const mountpoint = io.execSilent(
+    "docker volume inspect ddev-global-cache --format '{{.Mountpoint}}'",
+  );
+  const storage = `${mountpoint}/traefik/acme-dns.json`;
+  const issued =
+    Boolean(mountpoint) && io.fileExists(storage) && certificateCovers(io.readFile(storage), `*.${domain}`);
+
+  return {
+    name,
+    status: issued ? "pass" : "warn",
+    message: issued
+      ? `Wildcard certificate issued for *.${domain}`
+      : `No certificate for *.${domain} in Traefik's DNS-01 storage`,
+    fix: issued
+      ? undefined
+      : "Run `sudo ppreview agent upgrade` to apply [tls] domains, then check the router log: docker logs ddev-router 2>&1 | grep -i acme",
+  };
+}
+
+/**
+ * Whether Traefik's ACME storage holds a certificate with `name` as its main
+ * domain or as one of its other names.
+ */
+export function certificateCovers(storage: string, name: string): boolean {
+  let parsed: unknown;
+
+  try {
+    parsed = JSON.parse(storage);
+  } catch {
+    return false;
+  }
+
+  if (parsed === null || typeof parsed !== "object") {
+    return false;
+  }
+
+  for (const resolver of Object.values(parsed as Record<string, unknown>)) {
+    const certificates = (resolver as { Certificates?: unknown }).Certificates;
+
+    if (!Array.isArray(certificates)) {
+      continue;
+    }
+
+    for (const certificate of certificates) {
+      const domain = (certificate as { domain?: { main?: unknown; sans?: unknown } }).domain;
+      const sans = Array.isArray(domain?.sans) ? domain.sans : [];
+
+      if (domain?.main === name || sans.includes(name)) {
+        return true;
+      }
+    }
+  }
+
+  return false;
 }
 
 /**

@@ -85,6 +85,7 @@ export async function setup(options: SetupOptions): Promise<void> {
           dnsProvider: options.dnsProvider,
           caServer: options.caServer,
           dnsEnv: options.dnsEnv ?? {},
+          domains: options.tlsDomains,
         },
       });
       // After configureTraefik: the firewall opens only the tool ports that

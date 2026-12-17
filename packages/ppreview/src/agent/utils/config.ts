@@ -148,6 +148,9 @@ function mergeTlsConfig(raw?: Record<string, unknown>): TlsConfig {
     dnsProvider: (raw.dns_provider as string | undefined) || undefined,
     caServer: (raw.ca_server as string | undefined) || undefined,
     dnsEnv,
+    // Kept as read: validateConfig reports a value that is not a list of
+    // domain names
+    ...(raw.domains !== undefined ? { domains: raw.domains as string[] } : {}),
   };
 }
 
@@ -209,6 +212,43 @@ function parseTrustedProxyHops(raw: unknown): number {
   return hops;
 }
 
+/** A domain name: labels of letters, digits and hyphens, at least two. */
+const DOMAIN = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
+
+/**
+ * Check `tls.domains`: a list of domain names, without `*.` (the agent adds
+ * the wildcard), and only with a DNS provider, which is what issues them.
+ */
+function validateTlsDomains(config: AgentConfig): string[] {
+  const domains: unknown = config.tls.domains;
+
+  if (domains === undefined) {
+    return [];
+  }
+
+  if (!Array.isArray(domains)) {
+    return ["tls.domains must be a list of domain names"];
+  }
+
+  const errors: string[] = [];
+
+  for (const domain of domains) {
+    if (typeof domain !== "string") {
+      errors.push("tls.domains must be a list of domain names");
+    } else if (domain.startsWith("*.")) {
+      errors.push(`tls.domains: write "${domain.slice(2)}" instead of "${domain}", the wildcard is added for you`);
+    } else if (!DOMAIN.test(domain)) {
+      errors.push(`tls.domains: "${domain}" is not a lower-case domain name`);
+    }
+  }
+
+  if (domains.length > 0 && !config.tls.dnsProvider) {
+    errors.push("tls.domains needs tls.dns_provider: only a DNS-01 challenge can issue a wildcard certificate");
+  }
+
+  return errors;
+}
+
 /**
  * Validate configuration
  */
@@ -248,6 +288,8 @@ export function validateConfig(config: AgentConfig): string[] {
       errors.push(`tls.dns_env.${key} must be a string`);
     }
   }
+
+  errors.push(...validateTlsDomains(config));
 
   if (typeof config.backup.dir !== "string" || !isAbsolute(config.backup.dir)) {
     errors.push("backup.dir must be an absolute path");

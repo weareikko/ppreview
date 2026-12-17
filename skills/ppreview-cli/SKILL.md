@@ -244,3 +244,5 @@ A project can override the authentication policy and the idle timeout in `.ddev/
 auth_policy: allow   # allow, deny, basic or token
 idle_timeout: never  # or a duration such as 2h
 ```
+
+The agent also reads the hostnames of the project from its DDEV config (`.ddev/config.yaml`, then `.ddev/config.*.yaml`): `project_tld`, `additional_hostnames` (wildcards such as `*.demo` included) and `additional_fqdns`. The authentication policy and the waiting page then also apply to these hostnames. The `config.local.yaml` that a deploy writes changes only the name. All the previews of a repository get the same `additional_hostnames` and `additional_fqdns`: when two projects have the same hostname, the agent gives it to the first project in DDEV's list, so give each preview its own entries or keep these keys out of the repository config. A certificate for a project TLD or an FQDN needs `[tls] domains` on the server (see the `ppreview-agent` skill).

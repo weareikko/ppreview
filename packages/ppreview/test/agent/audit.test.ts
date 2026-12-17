@@ -392,6 +392,35 @@ describe("auditWildcardTls", () => {
     expect(check?.message).toContain("644");
   });
 
+  it("checks each [tls] domains entry in the certificate of the TLD", () => {
+    const io = createFakeIo({
+      output: { [VOLUME]: "/var/lib/docker/volumes/ddev-global-cache/_data" },
+      files: {
+        [STORAGE]: JSON.stringify({
+          "acme-dns": {
+            Certificates: [
+              {
+                domain: {
+                  main: "previews.example.com",
+                  sans: ["*.previews.example.com", "example.org", "*.example.org"],
+                },
+              },
+            ],
+          },
+        }),
+      },
+    });
+    const checks = auditWildcardTls(
+      agentConfig({ dnsProvider: "cloudflare", domains: ["example.org", "example.net"] }),
+      io,
+    );
+
+    expect(status(checks, "Wildcard certificate")).toBe("pass");
+    expect(status(checks, "Certificate for example.org")).toBe("pass");
+    expect(find(checks, "Certificate for example.net")?.status).toBe("warn");
+    expect(find(checks, "Certificate for example.net")?.fix).toContain("ppreview agent upgrade");
+  });
+
   it("checks no permissions when the credentials file is absent", () => {
     const checks = auditWildcardTls(
       agentConfig({ dnsProvider: "cloudflare" }),

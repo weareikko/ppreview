@@ -2,7 +2,7 @@ import { execSync, spawnSync } from "node:child_process";
 import { existsSync, openSync, readFileSync } from "node:fs";
 import { step, success, info, warn, exec, isRoot } from "./steps.js";
 import { runPendingMigrations } from "./migrations/index.js";
-import { findRunningProjects } from "./ddev.js";
+import { applyTlsStore, findRunningProjects } from "./ddev.js";
 import { loadConfig } from "../utils/config.js";
 import {
   closeDb,
@@ -346,6 +346,8 @@ export interface UpgradeIo {
   reExecNewBinary: (args: string[]) => never;
   restartAgentService: (dryRun: boolean) => void;
   runPendingMigrations: (dryRun: boolean) => void;
+  /** Write the default TLS store again when `[tls] domains` changed. */
+  applyTlsStore: (dryRun: boolean) => void;
   /** The installed DDEV version, or null when DDEV is absent. */
   ddevVersion: () => string | null;
   /** The DDEV versions in the apt repositories, or null when apt fails. */
@@ -371,6 +373,16 @@ export function nodeUpgradeIo(): UpgradeIo {
     reExecNewBinary,
     restartAgentService,
     runPendingMigrations,
+    applyTlsStore: (dryRun) => {
+      // DDEV's global config is read through `su - ddev`, which asks for a
+      // password when the caller is not root
+      if (dryRun && !isRoot()) {
+        info("Would apply a changed [tls] domains list");
+        return;
+      }
+
+      applyTlsStore(undefined, undefined, dryRun);
+    },
     ddevVersion,
     listDdevVersions,
     installDdevVersion,
@@ -403,7 +415,7 @@ export type UpgradeResult = "done" | "locked" | "failed";
  *  1. Select a newer ppreview version from npm
  *  2. Install it at this exact version — then re-exec the new binary so that
  *     steps 3 and 4 run with the new migration registry
- *  3. Run pending migrations
+ *  3. Run pending migrations, then apply a changed `[tls] domains` list
  *  4. Select and install a newer DDEV version from apt
  *  5. Restart the running DDEV projects, when the DDEV version changed
  *  6. Restart the systemd service
@@ -455,6 +467,17 @@ export function runUpgrade(
   // ── Step 3: Run pending migrations ───────────────────────────────────────
   step("Run pending migrations");
   io.runPendingMigrations(dryRun);
+
+  // ── Step 3b: Apply the TLS settings ──────────────────────────────────────
+  // After the migrations: 0016 writes the TLS store the first time
+  step("Apply the TLS settings");
+
+  try {
+    io.applyTlsStore(dryRun);
+  } catch (err) {
+    // A failure here must not cost the server its DDEV update and restart
+    warn(`Could not apply the TLS settings: ${errorMessage(err)}`);
+  }
 
   // ── Step 4: Update DDEV ──────────────────────────────────────────────────
   step("Update DDEV");

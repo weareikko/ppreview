@@ -45,6 +45,8 @@ export interface SetupOptions {
   dnsEnv?: Record<string, string>;
   /** ACME CA directory URL, kept from the config on a re-run */
   caServer?: string;
+  /** `[tls] domains`, kept from the config on a re-run */
+  tlsDomains?: string[];
   /** Skip hardening steps */
   noHardening?: boolean;
   /** Skip Docker installation (already installed) */

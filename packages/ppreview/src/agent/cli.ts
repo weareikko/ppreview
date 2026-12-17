@@ -511,6 +511,7 @@ async function runSetup(values: Record<string, unknown>): Promise<void> {
     dnsEnv,
     // Not a flag: a CA override is a config-file decision, kept across re-runs
     caServer: existingConfig.tls.caServer,
+    tlsDomains: existingConfig.tls.domains,
     trustedProxyHops: parseTrustedProxyHops(values["trusted-proxy-hops"] as string | undefined),
     email: values.email as string | undefined,
     noHardening: values["no-hardening"] as boolean | undefined,

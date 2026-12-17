@@ -8,6 +8,7 @@ The server side of [ppreview](https://github.com/weareikko/ppreview): auth, scal
 - **Scale-to-zero** — Automatically stop idle DDEV projects to save RAM
 - **Auto-start** — Show a waiting page and restart stopped projects on request
 - **Per-project config** — Override auth and idle timeout per project
+- **Project hostnames** — Reads each project's DDEV config: its own `project_tld`, `additional_hostnames` and `additional_fqdns`, wildcards included
 - **Backups on removal** — Dump the database and archive the upload directories before a project is removed
 - **Scheduled removal** — Remove a project after a delay; a new deploy cancels it
 - **Running limit** — `max_running_projects` stops the least recently used projects
@@ -324,7 +325,7 @@ Upgrade `ppreview` and DDEV on the server in one command. `update` is an alias f
 Steps:
 1. **Check for updates** — reads all the published versions with `npm view ppreview versions --json` and selects the highest stable version that is newer than the installed one
 2. **Install** — runs `npm install -g ppreview@<version>` with the selected version, then runs the new binary for the next steps. A failure is reported as a warning and does not stop the upgrade
-3. **Migrations** — runs any pending server migrations (forward-only, idempotent)
+3. **Migrations** — runs any pending server migrations (forward-only, idempotent). Then it applies a changed `[tls] domains` list (see [More domains](#more-domains-tls-domains)), at each run
 4. **DDEV** — reads the versions of the `ddev` package with `apt-cache madison ddev`, selects the highest stable version that is newer than the installed one, and installs it with `apt-get install -y ddev=<version>`. Skipped when DDEV is not installed; a failure is reported as a warning and does not stop the upgrade
 5. **Running projects** — restarts the running DDEV projects when the DDEV version changed (see below)
 6. **Restart** — restarts the `ppreview-agent` systemd service
@@ -484,6 +485,8 @@ allowed_ips = ["203.0.113.0/24"]  # optional: these IPs skip basic auth
 # See the TLS section below.
 [tls]
 dns_provider = "cloudflare"
+# Optional: other domains of the projects, each with its wildcard
+domains = ["example.org"]
 
 [tls.dns_env]
 CF_DNS_API_TOKEN = "..."
@@ -519,6 +522,43 @@ Every `idle_check_interval`, the idle sweep stops each running project that had 
 - Projects with `idle_timeout: never` are never stopped by this rule. When no other project can be stopped, the agent starts the project anyway and logs a warning.
 - A project that `ppreview agent destroy` is removing (also from a scheduled removal) is never stopped by this rule or by the idle sweep: its backup starts the project, and a stop would fail the backup. It still counts as running.
 - A start that the agent service did not finish (the service restarted during `ddev start`) does not keep its slot: when the service starts again, it sets the project back to `running`, and the idle sweep checks it against DDEV.
+
+## Project hostnames
+
+The agent finds the project of a request from its hostname: for forward auth (the project's `auth_policy`), for the access log and the last access, and for the waiting page. It reads the DDEV config of each project in DDEV's project list:
+
+1. `.ddev/config.yaml`
+2. Each `.ddev/config.*.yaml` (and `.yml`), in lexicographic order, like DDEV
+
+The keys are `name`, `project_tld`, `additional_hostnames` and `additional_fqdns`. A later file replaces `name` and `project_tld`, and adds its items to the two lists. A file with `override_config: true` replaces the lists that it sets. The keys that it does not set keep their values. So the `config.local.yaml` that `ppreview deploy` writes (`name` and `override_config: true`) keeps the hostnames of `config.yaml`.
+
+A project has these hostnames:
+
+| Hostname | From |
+|---|---|
+| `<name>.<tld>` | `name` |
+| `<h>.<tld>` | each `additional_hostnames` entry `h` |
+| `<fqdn>` | each `additional_fqdns` entry, as it is |
+
+`<tld>` is the project's `project_tld`, else the global `tld`. Example:
+
+```yaml
+# .ddev/config.yaml
+name: acme
+project_tld: example.org
+additional_hostnames: ["www", "*.demo"]
+additional_fqdns:
+  - acme.example.net
+```
+
+This project has `acme.example.org`, `www.example.org`, `*.demo.example.org` and `acme.example.net`.
+
+- An entry that starts with `*.` is a wildcard. The `*` matches one label, like the `HostRegexp` rule that DDEV gives Traefik: `shop.demo.example.org` matches, `demo.example.org` and `a.b.demo.example.org` do not.
+- An exact hostname comes before a wildcard. A longer wildcard comes before a shorter one. When two projects have the same hostname, the first project in DDEV's project list gets it.
+- The reader reads only these top-level keys: scalars, flow lists (`[a, "b"]`) and block lists (`- a`). It is not a full YAML parser. It ignores an entry that is not a hostname.
+- The agent reads the config again when DDEV's `project_list.yaml` changes. It also checks the modification time and size of the config files at most every 2 seconds, and reads again the files of a project that changed. So a deploy that changes `.ddev/config*.yaml` applies without an agent restart.
+- `[[auth.rules]]` match the hostname of the request, not the project. A rule for `*.example.org` applies to all the hosts under it.
+- For HTTPS on a project TLD or an FQDN, see [More domains](#more-domains-tls-domains). Without it, Traefik asks Let's Encrypt for one certificate per hostname, and it cannot get one for a wildcard hostname.
 
 ## How it works
 
@@ -639,7 +679,7 @@ the challenge record to propagate before Let's Encrypt looks for it.
 | File | Purpose |
 |------|---------|
 | `~/.ddev/traefik/static_config.ppreview.yaml` | The `acme-dns` resolver, its storage and the DNS challenge settings |
-| `~/.ddev/traefik/custom-global-config/0-ppreview-tls.yaml` | The default TLS store asking for `<tld>` and `*.<tld>` |
+| `~/.ddev/traefik/custom-global-config/0-ppreview-tls.yaml` | The default TLS store asking for `<tld>` and `*.<tld>`, and each `[tls] domains` entry with its wildcard |
 | `~/.ddev/router-compose.ppreview.yaml` | The provider credentials on the router container. The file exists on every server: it also gives the router `restart: unless-stopped`, and mounts `router-healthcheck.ppreview.sh` over `/healthcheck.sh` |
 | `~/.ddev/router-healthcheck.ppreview.sh` | ppreview's copy of DDEV's router health check (from `ddev-traefik-router` v1.25.6). DDEV's script counts the routers that Traefik loaded, and Traefik loads one copy of DDEV's fallback routers per entry point with ppreview's middlewares, so the count never matched and each `ddev start` waited 60 seconds. This copy counts each router definition once. Servers set up before get it from migration `0027__router_healthcheck` |
 
@@ -680,10 +720,36 @@ Switching to production afterwards is the case below.
 **Changing `[tls]` later.** Editing `ca_server` or the DNS provider only
 changes the config file. The Traefik files carry the old values until they are
 rewritten, which today means re-running `setup` — the migration runs once per
-server and does nothing on a second `upgrade`. A staging certificate also has
+server and does nothing on a second `upgrade`. A change of `domains` is
+different: `sudo ppreview agent upgrade` applies it (see below). A staging certificate also has
 to be discarded before the switch to production: Traefik keeps it in
 `acme-dns.json` in the `ddev-global-cache` volume and serves it until renewal,
 so delete that file as well.
+
+### More domains (`[tls] domains`)
+
+A project can have its own TLD (`project_tld`) or FQDNs (`additional_fqdns`), see [Project hostnames](#project-hostnames). The wildcard `*.<tld>` does not cover them. List their domains in `[tls] domains`:
+
+```toml
+[tls]
+dns_provider = "cloudflare"
+domains = ["example.org", "demo.example.net"]
+```
+
+Each entry adds `<domain>` and `*.<domain>` to the certificate of the default TLS store, next to `<tld>` and `*.<tld>`:
+
+- Write the domain without `*.`: the agent adds the wildcard. A wildcard covers one label. For `*.demo` in `additional_hostnames` with `project_tld: example.org`, the hosts are `<x>.demo.example.org`: list `demo.example.org`.
+- `domains` needs `dns_provider`. The DNS provider token must be able to write the TXT records of each domain (or of the zone that its `_acme-challenge` CNAME points to).
+- `ppreview agent start` and `destroy` stop with an error when an entry is not a lower-case domain name or starts with `*.`, or when `dns_provider` is missing.
+
+Why one certificate: a Traefik TLS store has one `defaultGeneratedCert`, with one `domain` (one `main` and its `sans`). So the domains are more names (SANs) of the same certificate. Traefik asks for all the names in one ACME order. If the provider cannot write the TXT record of one name, the order fails for all the names. Traefik then keeps the certificate it had before in `acme-dns.json`, and serves it until it expires. Test a new domain with the staging CA first. Let's Encrypt accepts up to 100 names in one certificate.
+
+**Apply a changed list:**
+
+1. Edit `domains` in `/etc/ppreview/config.toml`
+2. Run `sudo ppreview agent upgrade`
+
+At each run, after the migrations, the upgrade compares the TLS store with the config. When they are different, it writes the store, then runs `ddev start` on one running project: DDEV copies `custom-global-config/` into the router at each start. The router is not recreated, because the credentials did not change. With no project running, the next project start applies it. The weekly automatic upgrade does the same. A `setup` run also writes the store, and the next project start applies it. A restart of the agent does not apply it: the agent only logs a warning when the store does not ask for a listed domain. `sudo ppreview agent audit` shows one `Certificate for <domain>` check for each entry.
 
 ### Turning Let's Encrypt off
 
