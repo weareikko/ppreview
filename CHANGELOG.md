@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file. Each pull r
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.3.3 - 2026-12-17
+
+### Added
+
+- **Agent**: The agent reads the hostnames of each project from its DDEV config: `.ddev/config.yaml`, then each `.ddev/config.*.yaml` in DDEV's order, with `override_config`. A project gets `<name>.<tld>` and `<h>.<tld>` for each `additional_hostnames` entry, with its own `project_tld` or the global `tld`, and each `additional_fqdns` entry. Forward auth (the project's `auth_policy`), the access log and the waiting page apply to these hostnames. ([#137])
+- **Agent**: Wildcard hostnames such as `*.demo` match one label, like the Traefik rule of DDEV. An exact hostname comes before a wildcard. ([#137])
+- **Agent**: A deploy that changes `.ddev/config*.yaml` applies its hostnames without an agent restart: the agent checks the modification time of the files at most every 2 seconds. ([#137])
+- **Agent**: `[tls] domains = ["example.org"]` adds `<domain>` and `*.<domain>` to the certificate of the default TLS store, next to `<tld>`. It needs `dns_provider`. `ppreview agent upgrade` applies a changed list at each run, and `ppreview agent audit` checks the certificate of each domain. ([#137])
+
+### Fixed
+
+- **Agent**: A new project gets the `auth_policy` of its `.ddev/config.ppreview.yaml` without an agent restart. The agent stopped to see the changes of DDEV's `project_list.yaml` after DDEV replaced the file for the first time, so a new preview got the default policy. ([#136])
+- **Agent**: A change to `.ddev/config.ppreview.yaml` (a deploy, for example) applies without an agent restart. ([#136])
+
+[#136]: https://github.com/weareikko/ppreview/pull/136
+[#137]: https://github.com/weareikko/ppreview/pull/137
+
 ## 0.3.2 - 2026-12-14
 
 ### Dependencies
