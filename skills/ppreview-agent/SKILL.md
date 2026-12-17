@@ -270,7 +270,7 @@ idle_timeout: never  # or a duration such as 2h
 ```
 
 - `idle_timeout` replaces the global value for this project, shorter or longer. The idle sweep reads it at each check.
-- `auth_policy` replaces only `default_policy`. The global `allowed_ips` and a matching `[[auth.rules]]` still apply first. The agent reads it when it starts and when DDEV's `project_list.yaml` changes; after a change, restart the service.
+- `auth_policy` replaces only `default_policy`. The global `allowed_ips` and a matching `[[auth.rules]]` still apply first. The agent reads it again when the file changes (a deploy, for example); no restart is necessary.
 
 ## Troubleshooting
 

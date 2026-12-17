@@ -22,9 +22,9 @@ import {
   deleteUnlistedProjects,
 } from "./utils/db.js";
 import {
-  loadProjectConfig,
+  createProjectConfigReader,
   shouldNeverStop,
-  type ProjectConfig,
+  type ProjectConfigSource,
 } from "./utils/project-config.js";
 import {
   ddevRunningLimitDeps,
@@ -42,8 +42,8 @@ declare const __VERSION__: string;
 let config: AgentConfig;
 let projectList: Map<string, string>;
 let hostnameIndex: Map<string, string>;
-// Cache of per-project configs (project name -> config)
-const projectConfigs = new Map<string, ReturnType<typeof loadProjectConfig>>();
+// Per-project configs, read again when their file changes
+const projectConfigs = createProjectConfigReader((name) => projectList.get(name) || undefined);
 
 /**
  * What the request handlers need from the outside world.
@@ -57,7 +57,7 @@ export interface ServerDeps {
   /** hostname -> project name */
   hostnameIndex: Map<string, string>;
   /** project name -> its own config, where it has one */
-  projectConfigs: Map<string, ReturnType<typeof loadProjectConfig>>;
+  projectConfigs: ProjectConfigSource;
   loadTemplate: (name: string) => string;
   updateProjectAccess: (name: string) => void;
   logAccess: (log: Parameters<typeof logAccess>[0]) => void;
@@ -249,7 +249,7 @@ export async function handleErrors(
  */
 export async function makeRoomUnderLimit(
   max: number,
-  projectConfigs: Map<string, ProjectConfig>,
+  projectConfigs: ProjectConfigSource,
   run: DdevRunner = nodeDdevRunner,
 ): Promise<string[]> {
   if (max <= 0) return [];
@@ -356,17 +356,17 @@ function reloadProjects(): void {
   projectList = loadProjectList(config.projectListPath);
   hostnameIndex = buildHostnameIndex(projectList, config.tld);
 
-  // Load per-project configs
-  projectConfigs.clear();
-  for (const [name, projectDir] of projectList) {
-    const projectConfig = loadProjectConfig(projectDir);
-    if (projectConfig.auth_policy || projectConfig.idle_timeout) {
-      projectConfigs.set(name, projectConfig);
+  // Per-project configs are read on demand; list them for the logs
+  let withConfig = 0;
+  for (const name of projectList.keys()) {
+    const projectConfig = projectConfigs.get(name);
+    if (projectConfig) {
+      withConfig++;
       console.log(`  ${name}: auth=${projectConfig.auth_policy ?? "default"}, idle=${projectConfig.idle_timeout ?? "default"}`);
     }
   }
 
-  console.log(`Loaded ${projectList.size} projects (${projectConfigs.size} with custom config)`);
+  console.log(`Loaded ${projectList.size} projects (${withConfig} with custom config)`);
 }
 
 /**
@@ -479,7 +479,7 @@ export function startServer(agentConfig: AgentConfig): void {
     reloadProjects();
   });
 
-  // The real dependencies. Rebuilt per request for the two maps, which
+  // The real dependencies. Rebuilt per request for the hostname index, which
   // reloadProjects replaces wholesale when the project list changes.
   const deps = (): ServerDeps => ({
     auth: config.auth,

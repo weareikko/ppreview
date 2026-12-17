@@ -1,11 +1,12 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   buildHostnameIndex,
   getProjectFromHostname,
   loadProjectList,
+  watchProjectList,
 } from "../../src/agent/utils/ddev.js";
 
 describe("buildHostnameIndex", () => {
@@ -169,5 +170,60 @@ describe("loadProjectList", () => {
     expect(index.get("my-app.previews.example.com")).toBe("my-app");
     expect(index.has("approot.previews.example.com")).toBe(false);
     expect(index.size).toBe(1);
+  });
+});
+
+describe("watchProjectList", () => {
+  let dir: string;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "ppreview-watch-"));
+  });
+
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("returns undefined when the file does not exist", () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect(watchProjectList(join(dir, "project_list.yaml"), () => {})).toBeUndefined();
+  });
+
+  it("calls onChange each time DDEV replaces the file with a rename", async () => {
+    const path = join(dir, "project_list.yaml");
+    writeFileSync(path, "a:\n  approot: /a\n");
+
+    const onChange = vi.fn();
+    const watcher = watchProjectList(path, onChange);
+    expect(watcher).toBeDefined();
+
+    // Let the watch start before the first change
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    try {
+      // Another file in the same directory is not the project list
+      writeFileSync(join(dir, "global_config.yaml"), "x: 1\n");
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(onChange).not.toHaveBeenCalled();
+
+      const replace = (content: string) => {
+        const tmp = join(dir, ".project_list.yaml.tmp");
+        writeFileSync(tmp, content);
+        renameSync(tmp, path);
+      };
+
+      replace("a:\n  approot: /a\nb:\n  approot: /b\n");
+      await vi.waitFor(() => expect(onChange).toHaveBeenCalled(), { timeout: 2000, interval: 20 });
+
+      // A watch on the file itself stops after the first replacement
+      const calls = onChange.mock.calls.length;
+      replace("c:\n  approot: /c\n");
+      await vi.waitFor(() => expect(onChange.mock.calls.length).toBeGreaterThan(calls), {
+        timeout: 2000,
+        interval: 20,
+      });
+    } finally {
+      watcher?.close();
+    }
   });
 });

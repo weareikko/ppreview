@@ -503,7 +503,7 @@ idle_timeout: never
 
 - `idle_timeout` replaces the global `idle_timeout` for this project, shorter or longer. The idle sweep reads it at each check.
 - `auth_policy` replaces only `default_policy`. The global `allowed_ips` and a matching `[[auth.rules]]` still apply first.
-- The agent reads `auth_policy` when it starts and when DDEV's `project_list.yaml` changes. After you change it, restart the agent: `sudo systemctl restart ppreview-agent`.
+- The agent reads `auth_policy` again when the file changes, for example after a deploy. You do not need to restart the agent.
 
 ## Scale-to-zero
 

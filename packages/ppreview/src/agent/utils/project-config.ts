@@ -1,4 +1,4 @@
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, existsSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 /**
@@ -80,6 +80,50 @@ export function loadProjectConfig(projectDir: string): ProjectConfig {
     console.warn(`Failed to load project config from ${configPath}:`, error);
     return {};
   }
+}
+
+/** What the agent asks for a project's own config: undefined when it has none. */
+export type ProjectConfigSource = Pick<Map<string, ProjectConfig>, "get">;
+
+/**
+ * Read the config of each project from its directory, and read the file again
+ * only when its modification time or size changed.
+ *
+ * A deploy updates `.ddev/config.ppreview.yaml` with a git checkout, which
+ * does not change DDEV's project list. A config read only when that list
+ * changed kept the old settings until the agent restarted: a project made
+ * public by a deploy still asked for a password. One stat per lookup is cheap
+ * next to the forward auth request that asks for it.
+ */
+export function createProjectConfigReader(
+  projectDirOf: (name: string) => string | undefined,
+): ProjectConfigSource {
+  const cache = new Map<string, { mtimeMs: number; size: number; config: ProjectConfig }>();
+
+  return {
+    get(name) {
+      const projectDir = projectDirOf(name);
+      if (!projectDir) return undefined;
+
+      const configPath = join(projectDir, ".ddev", "config.ppreview.yaml");
+      const stat = statSync(configPath, { throwIfNoEntry: false });
+
+      if (!stat) {
+        cache.delete(configPath);
+        return undefined;
+      }
+
+      let entry = cache.get(configPath);
+
+      if (!entry || entry.mtimeMs !== stat.mtimeMs || entry.size !== stat.size) {
+        entry = { mtimeMs: stat.mtimeMs, size: stat.size, config: loadProjectConfig(projectDir) };
+        cache.set(configPath, entry);
+      }
+
+      const { config } = entry;
+      return config.auth_policy || config.idle_timeout ? config : undefined;
+    },
+  };
 }
 
 /**
