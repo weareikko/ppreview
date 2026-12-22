@@ -1,7 +1,7 @@
 import { readFileSync, existsSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import { parse } from "smol-toml";
-import { DEFAULT_MODE, isServerMode, SERVER_MODES, type ServerMode } from "ppreview-protocol";
+import { DEFAULT_MODE, isServerMode, SERVER_MODES, type ServerMode } from "@ppreview/protocol";
 import type { AgentConfig, AuthConfig, AuthRule, BackupConfig, CloudConfig, TlsConfig } from "../types.js";
 import { isInside } from "./paths.js";
 

@@ -15,7 +15,7 @@ import {
   type ReportResponse,
   type ServerMode,
   type SystemStats,
-} from "ppreview-protocol";
+} from "@ppreview/protocol";
 import { getProjects, getScheduledDestroys, markProjectStopped } from "../utils/db.js";
 import { MIN_CLOUD_INTERVAL } from "../utils/config.js";
 import type { AgentConfig, CloudConfig } from "../types.js";

@@ -1,6 +1,6 @@
 import { basename, dirname } from "node:path";
 import { parse } from "smol-toml";
-import { DEFAULT_MODE } from "ppreview-protocol";
+import { DEFAULT_MODE } from "@ppreview/protocol";
 import { escapeTomlString } from "../agent.js";
 import { nodeIo, type SetupIo } from "../io.js";
 import { info, success, warn } from "../steps.js";

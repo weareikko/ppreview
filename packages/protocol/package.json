@@ -1,5 +1,5 @@
 {
-  "name": "ppreview-protocol",
+  "name": "@ppreview/protocol",
   "version": "0.3.4",
   "description": "Types and rules of the protocol between the ppreview agent and a control plane",
   "keywords": [
@@ -13,7 +13,7 @@
   "repository": {
     "type": "git",
     "url": "https://github.com/weareikko/ppreview",
-    "directory": "packages/ppreview-protocol"
+    "directory": "packages/protocol"
   },
   "files": [
     "dist"

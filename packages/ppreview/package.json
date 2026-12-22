@@ -57,6 +57,6 @@
     "node": ">=24.0.0"
   },
   "devDependencies": {
-    "ppreview-protocol": "*"
+    "@ppreview/protocol": "*"
   }
 }

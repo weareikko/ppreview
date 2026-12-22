@@ -8,7 +8,7 @@ ppreview is a CLI tool and server agent for managing DDEV preview environments o
 
 ```
 packages/
-├── ppreview-protocol/ # ppreview-protocol — types of the agent ↔ control plane protocol, no dependency
+├── protocol/          # @ppreview/protocol — types of the agent ↔ control plane protocol, no dependency
 └── ppreview/          # ppreview — one npm package: the CLI and the server agent
     ├── src/           # CLI (setup, deploy, destroy); src/cli.ts is the `ppreview` binary
     ├── src/agent/     # Server agent (auth, scale-to-zero, setup), `ppreview agent <command>`
@@ -41,7 +41,7 @@ skills/
 - Version from the fragments: on 0.x, a breaking entry gives a minor bump, any other entry a patch bump. Force a bump with `gh workflow run publish.yml -f version=major` (or `patch` / `minor`)
 - Prereleases: add `.changelog/prerelease` with one identifier (`alpha`, `beta`, `rc`); each merge with fragments then releases a prerelease on the `next` npm dist-tag. Delete the file to release the stable version. See [Prereleases](https://github.com/weareikko/changelog#prereleases)
 - npm trusted publishing (OIDC, no npm token) is bound to `publish.yml`: keep the publish job in that file, never call it from another workflow
-- One `JS-DevTools/npm-publish` step per package publishes `packages/ppreview`, then `packages/ppreview-protocol`; each skips a version npm already has: after a failed publish, use "Re-run failed jobs"
+- One `JS-DevTools/npm-publish` step per package publishes `packages/ppreview`, then `packages/protocol`; each skips a version npm already has: after a failed publish, use "Re-run failed jobs"
 
 ## Tech Stack
 
@@ -68,7 +68,7 @@ skills/
 Two packages with one version (the release bumps every workspace):
 
 - `ppreview`: the CLI and the agent. Its only runtime dependency is `smol-toml`, used by the agent.
-- `ppreview-protocol`: the types and rules of the protocol between the agent and a control plane (`[cloud]`), for both sides. No dependency. `ppreview` lists it as a dev dependency and Vite bundles it from its source (alias in `packages/ppreview/vite.config.ts`), so the agent has no new runtime dependency. TypeScript reads its source through the `ppreview-source` export condition (`customConditions`), so no build is needed before `typecheck`. Keep the types of `packages/ppreview/src/agent/types.ts` free of imports from it: the published `ppreview` types must not need it
+- `@ppreview/protocol`: the types and rules of the protocol between the agent and a control plane (`[cloud]`), for both sides. No dependency. `ppreview` lists it as a dev dependency and Vite bundles it from its source (alias in `packages/ppreview/vite.config.ts`), so the agent has no new runtime dependency. TypeScript reads its source through the `ppreview-source` export condition (`customConditions`), so no build is needed before `typecheck`. Keep the types of `packages/ppreview/src/agent/types.ts` free of imports from it: the published `ppreview` types must not need it
 
 ### CLI (`packages/ppreview/src/`)
 

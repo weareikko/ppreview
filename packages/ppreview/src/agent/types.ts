@@ -44,7 +44,7 @@ export interface CloudConfig {
   interval: number;
   /**
    * Cap of the agent: the control plane can ask for a stricter mode, never
-   * for a looser one. The `ServerMode` of ppreview-protocol, written out so
+   * for a looser one. The `ServerMode` of @ppreview/protocol, written out so
    * that the published types do not need that package
    */
   mode: "read-only" | "dry-run" | "execute";

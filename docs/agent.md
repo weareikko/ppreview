@@ -626,7 +626,7 @@ The control plane also has a mode, and the stricter of the two wins: a control p
 | `restart` | the stop, then the start |
 | `restart-router` | `ddev start` on the most recently accessed running project (or the most recently accessed one), so that DDEV rebuilds `ddev-router` |
 
-A stop or a restart of a project that the agent is starting or removing is refused. The types of the protocol are in the [`ppreview-protocol`](../packages/ppreview-protocol/) package, with no dependency, for the control plane.
+A stop or a restart of a project that the agent is starting or removing is refused. The types of the protocol are in the [`@ppreview/protocol`](../packages/protocol/) package, with no dependency, for the control plane.
 
 Apply a change of `[cloud]` with `sudo systemctl restart ppreview-agent`. The commands show in `journalctl -u ppreview-agent` as `[cloud] [execute] …` or `[cloud] [dry-run] …`.
 

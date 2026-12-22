@@ -29,7 +29,7 @@ export default defineConfig({
     alias: {
       // A workspace package, bundled from its source: the agent gets no new
       // runtime dependency, and neither the tests nor the build need its dist
-      "ppreview-protocol": fileURLToPath(new URL("../ppreview-protocol/src/index.ts", import.meta.url)),
+      "@ppreview/protocol": fileURLToPath(new URL("../protocol/src/index.ts", import.meta.url)),
     },
   },
   build: {
