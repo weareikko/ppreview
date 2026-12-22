@@ -107,6 +107,13 @@ describe("auditServices", () => {
     expect(checks.map((check) => check.status)).toEqual(["pass", "pass", "pass"]);
   });
 
+  it("asks systemd for the ppreview-agent unit", () => {
+    // "ppreview agent" with a space names two units that do not exist
+    const io = createFakeIo({ output: { "systemctl is-active ppreview-agent": "active" } });
+
+    expect(status(auditServices(io), "ppreview agent")).toBe("pass");
+  });
+
   it("fails the agent and warns for the rest when nothing runs", () => {
     // A missing fail2ban is a warning, a missing agent means no auth at all
     const checks = auditServices(createFakeIo());
