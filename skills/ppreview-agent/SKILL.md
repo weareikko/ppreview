@@ -72,6 +72,18 @@ A second run applies the flags you give it, not the flags of the first run. Pass
 
 When the config exists, setup does not change it. With a new `--dns-provider`, it prints the `[tls]` section to add by hand.
 
+## `ppreview agent cloud connect` / `disconnect`
+
+Connect the agent to a control plane, as root. `connect` checks the values like the config check, writes or replaces `[cloud]` in `/etc/ppreview/config.toml` (atomic, owner and mode kept, other lines and comments kept), then restarts `ppreview-agent`. It keeps the current mode and interval unless `--mode` is given. `disconnect` removes `[cloud]` and restarts.
+
+```bash
+sudo ppreview agent cloud connect --url https://cloud.example.com --server server-a --token-stdin   # paste the token
+sudo ppreview agent cloud connect --url https://cloud.example.com --server server-a --token-stdin --mode execute
+sudo ppreview agent cloud disconnect
+```
+
+The token comes from `--token-stdin` (first line of stdin), `--token` (stays in the shell history) or `PPREVIEW_CLOUD_TOKEN`. `-c/--config` picks another config, `--no-restart` skips the restart. A fresh server: install Node.js 24, `sudo npm install -g ppreview`, `sudo ppreview agent setup --tld=...`, then `connect`.
+
 ## `ppreview agent upgrade`
 
 `update` is an alias.

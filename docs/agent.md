@@ -319,6 +319,36 @@ ppreview agent start-project preview-42--my-app
 
 The command finds the project directory in DDEV's project list, else at `<projects_dir>/<name>`. It fails when that directory does not exist: set `projects_dir` to the directory that `ppreview deploy --projects-dir` uses. When the command is killed (for example, the CI job is cancelled), the agent sets the status back to `running` once the process is gone, and the idle sweep checks the project against DDEV. Option: `-c, --config <path>`, as for `destroy`.
 
+### `ppreview agent cloud connect` / `ppreview agent cloud disconnect`
+
+Connect the agent to a control plane, or disconnect it. Run as root. `connect` checks the values as the agent does, writes or replaces the `[cloud]` section of `/etc/ppreview/config.toml` (the rest of the file stays as it is, comments included), then restarts `ppreview-agent`. `disconnect` removes the section, then restarts the agent. The file is replaced at once (a temporary file renamed over it), with its owner and mode, and never readable by others: it holds the token.
+
+```bash
+# Paste the token when asked: it stays out of the shell history
+sudo ppreview agent cloud connect --url https://cloud.example.com --server server-a --token-stdin
+
+# or from a file or a secret manager
+sudo ppreview agent cloud connect --url https://cloud.example.com --server server-a --token-stdin < token.txt
+
+# Run the commands of the control plane, not only log them
+sudo ppreview agent cloud connect --url https://cloud.example.com --server server-a --token-stdin --mode execute
+
+# Stop reporting
+sudo ppreview agent cloud disconnect
+```
+
+| Option | Description | Default |
+|--------|-------------|---------|
+| `--url` | Base URL of the control plane: https, or http on localhost only | - |
+| `--server` | Name of this server in the control plane | - |
+| `--token-stdin` | Read the token from the first line of stdin (asks for it on a terminal) | - |
+| `--token` | The token. It stays in the shell history: prefer `--token-stdin`, or the `PPREVIEW_CLOUD_TOKEN` variable (`sudo --preserve-env=PPREVIEW_CLOUD_TOKEN`) | `PPREVIEW_CLOUD_TOKEN` |
+| `--mode` | `read-only`, `dry-run` or `execute` (see [Control plane](#control-plane-cloud)) | the mode of the current `[cloud]`, else `dry-run` |
+| `-c`, `--config` | Config to change | `/etc/ppreview/config.toml` |
+| `--no-restart` | Change the config, do not restart the agent | `false` |
+
+A new `connect` replaces the URL, the server and the token, and keeps the mode and the interval unless `--mode` is given. A bad value prints the error of the config check (`cloud.url must use https ...`, `cloud.token is required`, ...) and changes nothing.
+
 ### `ppreview agent upgrade` / `ppreview agent update`
 
 Upgrade `ppreview` and DDEV on the server in one command. `update` is an alias for `upgrade`.
@@ -628,7 +658,26 @@ The control plane also has a mode, and the stricter of the two wins: a control p
 
 A stop or a restart of a project that the agent is starting or removing is refused. The types of the protocol are in the [`@ppreview/protocol`](../packages/protocol/) package, with no dependency, for the control plane.
 
-Apply a change of `[cloud]` with `sudo systemctl restart ppreview-agent`. The commands show in `journalctl -u ppreview-agent` as `[cloud] [execute] …` or `[cloud] [dry-run] …`.
+Write the section with [`ppreview agent cloud connect`](#ppreview-agent-cloud-connect--ppreview-agent-cloud-disconnect), or edit it by hand and apply it with `sudo systemctl restart ppreview-agent`.
+
+#### Connect a new server
+
+On a fresh Ubuntu 24.04 server with the wildcard DNS of its TLD, as a user with sudo: install Node.js 24, install ppreview, set the server up, then connect it. Only the npm package is needed.
+
+```bash
+# Node.js 24 from NodeSource (setup keeps it updated with unattended-upgrades)
+curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
+sudo apt-get install -y nodejs
+
+# The CLI and the agent, then the server setup (Docker, DDEV, service, hardening)
+sudo npm install -g ppreview
+sudo ppreview agent setup --tld=previews.example.com --email=admin@example.com
+
+# Report to the control plane: paste the token of the server when asked
+sudo ppreview agent cloud connect --url https://cloud.example.com --server server-a --token-stdin
+```
+
+A server set up already only needs the last command. `ppreview setup --host` sets a server up over SSH instead (see the [CLI README](../packages/ppreview/README.md#ppreview-setup)); then run the last command on the server. The commands show in `journalctl -u ppreview-agent` as `[cloud] [execute] …` or `[cloud] [dry-run] …`.
 
 A server that ran the former separate reporter service (`ppreview-reporter.service`, with `CLOUD_URL`, `CLOUD_TOKEN`, `SERVER_NAME` and `REPORTER_MODE` in its environment file) moves to `[cloud]` with `sudo ppreview agent upgrade`: migration `0028__cloud_reporter_to_agent` writes these settings as a `[cloud]` section, then stops and removes the service, its drop-ins and its directory. When a value is missing or not valid, it changes nothing and says why.
 
