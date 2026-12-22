@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file. Each pull r
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.3.5 - 2026-12-22
+
+### Added
+
+- **Agent**: Report the state of the server to a control plane and run the `start`, `stop`, `restart` and `restart-router` commands it sends back, with a new `[cloud]` section (`url`, `token`, `server`, `interval`, `mode`). Outgoing HTTPS only; `mode` caps the commands at `read-only`, `dry-run` (default) or `execute` ([#140])
+- **Agent**: `ppreview agent cloud connect --url <url> --server <name> --token-stdin` writes or replaces the `[cloud]` section (atomic, other lines kept) and restarts the agent; `ppreview agent cloud disconnect` removes it. The token can also come from `--token` or `PPREVIEW_CLOUD_TOKEN` ([#140])
+- **Agent**: Migration `0028__cloud_reporter_to_agent` moves the settings of a separate `ppreview-reporter` service to `[cloud]`, then removes that service ([#140])
+- **Protocol**: New `@ppreview/protocol` package with the types of the protocol between the agent and a control plane, without dependency ([#140])
+
+[#140]: https://github.com/weareikko/ppreview/pull/140
+
 ## 0.3.4 - 2026-12-22
 
 ### Fixed
