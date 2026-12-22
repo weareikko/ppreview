@@ -2,7 +2,12 @@
   "extends": "../../tsconfig.json",
   "compilerOptions": {
     "outDir": "./dist",
-    "rootDir": "./src"
+    "rootDir": "./src",
+    "customConditions": [
+      "ppreview-source"
+    ]
   },
-  "include": ["src"]
+  "include": [
+    "src"
+  ]
 }

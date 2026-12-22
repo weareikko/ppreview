@@ -1,0 +1,43 @@
+{
+  "name": "ppreview-protocol",
+  "version": "0.3.4",
+  "description": "Types and rules of the protocol between the ppreview agent and a control plane",
+  "keywords": [
+    "ddev",
+    "preview",
+    "ppreview",
+    "protocol"
+  ],
+  "license": "MIT",
+  "author": "ikko",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/weareikko/ppreview",
+    "directory": "packages/ppreview-protocol"
+  },
+  "files": [
+    "dist"
+  ],
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "ppreview-source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "test": "vitest run",
+    "test:ci": "vitest run --coverage",
+    "typecheck": "tsc --noEmit"
+  },
+  "engines": {
+    "node": ">=24.0.0"
+  }
+}

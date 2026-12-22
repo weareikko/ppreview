@@ -24,6 +24,30 @@ export interface AgentConfig {
   tls: TlsConfig;
   /** Backup configuration */
   backup: BackupConfig;
+  /** Control plane to report to; the report task runs only with it */
+  cloud?: CloudConfig;
+}
+
+/**
+ * The `[cloud]` section: the agent reports the state of the server to a
+ * control plane and runs the commands that the control plane sends back.
+ * The agent opens every connection, so the server needs no inbound port.
+ */
+export interface CloudConfig {
+  /** Base URL of the control plane, e.g. "https://cloud.example.com" */
+  url: string;
+  /** Token of the server, given by the control plane */
+  token: string;
+  /** Name of the server, as the control plane knows it */
+  server: string;
+  /** Seconds between reports, until the control plane gives another interval */
+  interval: number;
+  /**
+   * Cap of the agent: the control plane can ask for a stricter mode, never
+   * for a looser one. The `ServerMode` of ppreview-protocol, written out so
+   * that the published types do not need that package
+   */
+  mode: "read-only" | "dry-run" | "execute";
 }
 
 /**

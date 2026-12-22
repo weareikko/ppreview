@@ -12,6 +12,7 @@ The server side of [ppreview](https://github.com/weareikko/ppreview): auth, scal
 - **Backups on removal** — Dump the database and archive the upload directories before a project is removed
 - **Scheduled removal** — Remove a project after a delay; a new deploy cancels it
 - **Running limit** — `max_running_projects` stops the least recently used projects
+- **Control plane** — With a `[cloud]` section, report the state of the server to a control plane and run the start, stop and restart commands it sends back, over outgoing HTTPS only
 - **State as JSON** — `ppreview agent status --json` shows each project in the agent database and in DDEV, and the difference between the two. `ppreview agent export` writes the full state as files
 
 ## Installation
@@ -490,6 +491,12 @@ domains = ["example.org"]
 
 [tls.dns_env]
 CF_DNS_API_TOKEN = "..."
+
+# Optional: report to a control plane. See the Control plane section below.
+[cloud]
+url = "https://cloud.example.com"
+token = "..."
+server = "server-a"
 ```
 
 ## Per-project configuration
@@ -587,6 +594,43 @@ The agent:
 4. Starts stopped projects when requested
 5. Shows a waiting page while projects start
 6. Removes projects whose [scheduled removal](#scheduled-removals) is due
+
+## Control plane (`[cloud]`)
+
+With a `[cloud]` section, the agent reports the state of the server to a control plane, and runs the commands that the control plane sends back. Without it, the agent does not report.
+
+```toml
+[cloud]
+# Base URL of the control plane: https, or http on localhost only
+url = "https://cloud.example.com"
+# Token of this server, given by the control plane. Keep the config at mode 640
+token = "..."
+# Name of this server in the control plane
+server = "server-a"
+# Seconds between two reports (default: 10, at least 5). The control plane can
+# ask for another interval in each response
+interval = 10
+# What the agent does with the commands: "read-only" (refuse them), "dry-run"
+# (log them and report them done; the default) or "execute" (run them)
+mode = "dry-run"
+```
+
+The agent opens every connection: the server needs no inbound port. Every `interval`, it POSTs a report to `<url>/api/agent/report` with `Authorization: Bearer <token>`: the agent version, the `tld`, its mode, its projects and scheduled removals (from its database), the disk of `projects_dir`, the memory and the load. The response carries the commands to run and the next interval. The commands run one at a time, in the background; the reports go on meanwhile, and the next report carries each result (the end of the output, at most 4,000 characters). A report that fails is logged and retried at the next interval: the previews do not depend on the control plane.
+
+The control plane also has a mode, and the stricter of the two wins: a control plane cannot make an agent run commands that its config does not allow. A control plane that sends no mode counts as a dry run. The agent accepts only these commands, on a project that its database knows:
+
+| Command | What the agent runs, as `ddev` |
+|---|---|
+| `start` | `ppreview agent start-project <project>` (within `max_running_projects`, as a deploy does) |
+| `stop` | `ddev stop <project>`, then sets the project to `stopped` |
+| `restart` | the stop, then the start |
+| `restart-router` | `ddev start` on the most recently accessed running project (or the most recently accessed one), so that DDEV rebuilds `ddev-router` |
+
+A stop or a restart of a project that the agent is starting or removing is refused. The types of the protocol are in the [`ppreview-protocol`](../packages/ppreview-protocol/) package, with no dependency, for the control plane.
+
+Apply a change of `[cloud]` with `sudo systemctl restart ppreview-agent`. The commands show in `journalctl -u ppreview-agent` as `[cloud] [execute] …` or `[cloud] [dry-run] …`.
+
+A server that ran the former separate reporter service (`ppreview-reporter.service`, with `CLOUD_URL`, `CLOUD_TOKEN`, `SERVER_NAME` and `REPORTER_MODE` in its environment file) moves to `[cloud]` with `sudo ppreview agent upgrade`: migration `0028__cloud_reporter_to_agent` writes these settings as a `[cloud]` section, then stops and removes the service, its drop-ins and its directory. When a value is missing or not valid, it changes nothing and says why.
 
 ## Endpoints
 

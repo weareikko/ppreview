@@ -213,6 +213,32 @@ export function setProjectStatus(
 }
 
 /**
+ * Record that a running project was stopped, for a stop that a command of the
+ * control plane ran. Never over a busy status ("starting", "destroying"):
+ * another process is starting or removing the project. Throws, with the
+ * reason, when the record keeps another status.
+ */
+export function markProjectStopped(name: string): void {
+  const database = getDb();
+  const { changes } = database
+    .prepare("UPDATE projects SET status = 'stopped', status_pid = NULL WHERE name = ? AND status = 'running'")
+    .run(name);
+
+  if (Number(changes) === 1) {
+    return;
+  }
+
+  const row = database.prepare("SELECT status FROM projects WHERE name = ?").get(name) as
+    | { status: string }
+    | undefined;
+
+  // Already stopped: an idle sweep got there first
+  if (row?.status !== "stopped") {
+    throw new Error(row ? `the agent changed its status to ${row.status}` : "the agent no longer knows it");
+  }
+}
+
+/**
  * Set the status "starting", with the id of this process, unless the project
  * has a busy status ("starting", "destroying") already. Returns whether it
  * did.

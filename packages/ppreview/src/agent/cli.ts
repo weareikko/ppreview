@@ -2,6 +2,7 @@ import { parseArgs } from "node:util";
 import { loadConfig, parseTimeout, validateConfig } from "./utils/config.js";
 import { startServer } from "./server.js";
 import { startIdleScheduler } from "./tasks/stop-idle.js";
+import { startCloudReporter } from "./tasks/cloud.js";
 import { cancelScheduledDestroy, closeDb, getScheduledDestroys } from "./utils/db.js";
 import { destroyProject, loadDestroyConfig, openDestroyDb } from "./tasks/destroy-project.js";
 import {
@@ -199,6 +200,9 @@ async function runStart(values: Record<string, unknown>): Promise<void> {
   startBackupSweepScheduler(config);
   startAccessLogSweepScheduler();
   startScheduledDestroyScheduler(config);
+  // Only with a [cloud] section. Its starts run `ppreview agent start-project`,
+  // which must read the same config
+  startCloudReporter(config, values.config as string | undefined);
 }
 
 /**
