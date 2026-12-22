@@ -2,6 +2,7 @@ import { parseArgs } from "node:util";
 import { loadConfig, parseTimeout, validateConfig } from "./utils/config.js";
 import { startServer } from "./server.js";
 import { startIdleScheduler } from "./tasks/stop-idle.js";
+import { startCloudReporter } from "./tasks/cloud.js";
 import { cancelScheduledDestroy, closeDb, getScheduledDestroys } from "./utils/db.js";
 import { destroyProject, loadDestroyConfig, openDestroyDb } from "./tasks/destroy-project.js";
 import {
@@ -17,6 +18,7 @@ import { setup, audit } from "./setup/index.js";
 import { isRoot, setDryRun } from "./setup/steps.js";
 import { listMigrations } from "./setup/migrations/index.js";
 import { runUpgrade } from "./setup/upgrade.js";
+import { connectCloud, DEFAULT_AGENT_CONFIG, disconnectCloud } from "./setup/cloud.js";
 import type { AgentConfig } from "./types.js";
 import SKILL from "../../../../skills/ppreview-agent/SKILL.md?raw";
 
@@ -43,6 +45,9 @@ Commands:
                           last access, scheduled removal, drift between the two statuses
   export --dir <dir>      Write the state as files: projects.json,
                           scheduled-destroys.json, access-logs.ndjson
+  cloud connect           Report to a control plane: write the [cloud] section of the
+                          config, then restart the agent
+  cloud disconnect        Stop reporting: remove the [cloud] section, restart the agent
   skill                   Print the agent skill (SKILL.md) of this version
   version                 Show version (also -v, --version)
   help                    Show this help (also -h, --help)
@@ -98,6 +103,21 @@ Export options:
   --since <duration>      Export the access logs of this last period: days, hours,
                           minutes, seconds (7d, 1d12h, 90m), 30d at most. Default: 7d
 
+Cloud connect options:
+  --url <url>             Base URL of the control plane (https)
+  --server <name>         Name of this server in the control plane
+  --token <token>         Token of this server. Prefer --token-stdin or the
+                          PPREVIEW_CLOUD_TOKEN variable: a flag stays in the shell history
+  --token-stdin           Read the token from the first line of stdin
+  --mode <mode>           read-only, dry-run or execute (default: the current mode,
+                          or dry-run)
+  -c, --config <path>     Config to change (default: /etc/ppreview/config.toml)
+  --no-restart            Change the config without restarting the agent
+
+Cloud disconnect options:
+  -c, --config <path>     Config to change (default: /etc/ppreview/config.toml)
+  --no-restart            Change the config without restarting the agent
+
 Upgrade/update options:
   --auto                  Install only the versions without breaking changes: the same
                           major (the same minor on 0.x). The weekly timer uses it
@@ -130,6 +150,10 @@ Examples:
 
   # Run security audit
   sudo ppreview agent audit
+
+  # Report to a control plane; paste the token when asked
+  sudo ppreview agent cloud connect --url https://cloud.example.com --server server-a --token-stdin
+  sudo ppreview agent cloud disconnect
 
   # Remove a project (as the ddev user, never as root)
   ppreview agent destroy preview-42--my-app
@@ -199,6 +223,9 @@ async function runStart(values: Record<string, unknown>): Promise<void> {
   startBackupSweepScheduler(config);
   startAccessLogSweepScheduler();
   startScheduledDestroyScheduler(config);
+  // Only with a [cloud] section. Its starts run `ppreview agent start-project`,
+  // which must read the same config
+  startCloudReporter(config, values.config as string | undefined);
 }
 
 /**
@@ -393,6 +420,82 @@ function printScheduledDestroys(): void {
   }
 }
 
+/** Read the first line of stdin, with a prompt when it is a terminal. */
+async function readTokenLine(): Promise<string> {
+  const { createInterface } = await import("node:readline");
+
+  if (process.stdin.isTTY) {
+    process.stderr.write("Paste the server token, then press Enter: ");
+  }
+
+  const lines = createInterface({ input: process.stdin, terminal: false });
+
+  for await (const line of lines) {
+    lines.close();
+    return line.trim();
+  }
+
+  return "";
+}
+
+/**
+ * `ppreview agent cloud connect|disconnect`: write or remove the [cloud]
+ * section of the config, then restart the agent. As root: the config is
+ * `root:ddev`, mode 640, and the restart needs systemctl.
+ */
+async function runCloud(values: Record<string, unknown>, action: string | undefined): Promise<void> {
+  if (action !== "connect" && action !== "disconnect") {
+    console.error("Error: use ppreview agent cloud connect or ppreview agent cloud disconnect");
+    process.exit(1);
+    return;
+  }
+
+  if (!isRoot()) {
+    console.error(`Error: run ppreview agent cloud ${action} as root (sudo)`);
+    process.exit(1);
+    return;
+  }
+
+  const configPath = (values.config as string | undefined) ?? DEFAULT_AGENT_CONFIG;
+  const restart = !values["no-restart"];
+
+  try {
+    if (action === "disconnect") {
+      const removed = disconnectCloud(configPath, undefined, restart);
+      console.log(removed ? `Removed [cloud] from ${configPath}${restart ? ", restarted ppreview-agent" : ""}` : `No [cloud] section in ${configPath}: nothing to do`);
+      return;
+    }
+
+    const sources = [values.token !== undefined, !!values["token-stdin"]].filter(Boolean).length;
+
+    if (sources > 1) {
+      throw new Error("give the token with --token or --token-stdin, not both");
+    }
+
+    const token = values["token-stdin"]
+      ? await readTokenLine()
+      : ((values.token as string | undefined) ?? process.env.PPREVIEW_CLOUD_TOKEN ?? "");
+
+    const cloud = connectCloud(
+      {
+        url: (values.url as string | undefined) ?? "",
+        server: (values.server as string | undefined) ?? "",
+        token,
+        mode: values.mode as string | undefined,
+      },
+      configPath,
+      undefined,
+      restart,
+    );
+
+    console.log(`Wrote [cloud] to ${configPath}: ${cloud.server} on ${new URL(cloud.url).origin}, mode ${cloud.mode}`);
+    console.log(restart ? "Restarted ppreview-agent. Follow the reports: journalctl -u ppreview-agent -f | grep cloud" : "Restart the agent to apply it: sudo systemctl restart ppreview-agent");
+  } catch (error) {
+    console.error(`Error: ${(error as Error).message}`);
+    process.exitCode = 1;
+  }
+}
+
 function handleUpgrade(values: Record<string, unknown>): void {
   const dryRun = values["dry-run"] as boolean | undefined;
   const list = values.list as boolean | undefined;
@@ -573,6 +676,14 @@ export async function runAgent(args: string[]): Promise<void> {
       // Export options
       dir: { type: "string" },
       since: { type: "string" },
+
+      // Cloud options
+      url: { type: "string" },
+      server: { type: "string" },
+      token: { type: "string" },
+      "token-stdin": { type: "boolean" },
+      mode: { type: "string" },
+      "no-restart": { type: "boolean" },
     },
   });
 
@@ -639,6 +750,10 @@ export async function runAgent(args: string[]): Promise<void> {
 
     case "export":
       await runExport(values);
+      break;
+
+    case "cloud":
+      await runCloud(values, positionals[1]);
       break;
 
     default:

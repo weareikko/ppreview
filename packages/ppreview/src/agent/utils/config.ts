@@ -1,7 +1,8 @@
 import { readFileSync, existsSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import { parse } from "smol-toml";
-import type { AgentConfig, AuthConfig, AuthRule, BackupConfig, TlsConfig } from "../types.js";
+import { DEFAULT_MODE, isServerMode, SERVER_MODES, type ServerMode } from "@ppreview/protocol";
+import type { AgentConfig, AuthConfig, AuthRule, BackupConfig, CloudConfig, TlsConfig } from "../types.js";
 import { isInside } from "./paths.js";
 
 const DEFAULT_CONFIG_PATHS = [
@@ -91,6 +92,7 @@ export function loadConfig(configPath?: string): AgentConfig {
   const auth = mergeAuthConfig(parsed.auth as Record<string, unknown>);
   const tls = mergeTlsConfig(parsed.tls as Record<string, unknown>);
   const backup = mergeBackupConfig(parsed.backup as Record<string, unknown>);
+  const cloud = readCloudConfig(parsed.cloud);
 
   return {
     tld: (parsed.tld as string) ?? DEFAULT_CONFIG.tld,
@@ -110,7 +112,79 @@ export function loadConfig(configPath?: string): AgentConfig {
     auth,
     tls,
     backup,
+    ...(cloud ? { cloud } : {}),
   };
+}
+
+/** Seconds between reports when `[cloud] interval` is not set. */
+export const DEFAULT_CLOUD_INTERVAL = 10;
+
+/** Fewest seconds between two reports. */
+export const MIN_CLOUD_INTERVAL = 5;
+
+/**
+ * Read the [cloud] section, or undefined without one: the report task runs
+ * only when it exists. Values are kept as read, and validateConfig reports a
+ * bad one rather than the agent reporting with a default.
+ */
+export function readCloudConfig(raw: unknown): CloudConfig | undefined {
+  if (raw === undefined) return undefined;
+
+  const section = (raw !== null && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+
+  return {
+    url: section.url as string,
+    token: section.token as string,
+    server: section.server as string,
+    interval: (section.interval as number | undefined) ?? DEFAULT_CLOUD_INTERVAL,
+    mode: (section.mode as ServerMode | undefined) ?? DEFAULT_MODE,
+  };
+}
+
+/** Whether a host name is this machine, where plain HTTP stays local. */
+function isLoopback(hostname: string): boolean {
+  return hostname === "localhost" || hostname === "[::1]" || /^127(\.\d{1,3}){3}$/.test(hostname);
+}
+
+/**
+ * Check the [cloud] section. The token travels in each report, so the URL
+ * must be HTTPS, except on this machine.
+ */
+export function validateCloudConfig(cloud: CloudConfig | undefined): string[] {
+  if (!cloud) return [];
+
+  const errors: string[] = [];
+  let url: URL | undefined;
+
+  try {
+    url = typeof cloud.url === "string" ? new URL(cloud.url) : undefined;
+  } catch {
+    // Reported below
+  }
+
+  if (!url) {
+    errors.push("cloud.url must be a URL, e.g. https://cloud.example.com");
+  } else if (url.protocol !== "https:" && !(url.protocol === "http:" && isLoopback(url.hostname))) {
+    errors.push("cloud.url must use https (http only for localhost)");
+  }
+
+  if (typeof cloud.token !== "string" || cloud.token.trim() === "") {
+    errors.push("cloud.token is required");
+  }
+
+  if (typeof cloud.server !== "string" || cloud.server.trim() === "") {
+    errors.push("cloud.server is required: the name of this server in the control plane");
+  }
+
+  if (typeof cloud.interval !== "number" || !Number.isFinite(cloud.interval) || cloud.interval < MIN_CLOUD_INTERVAL) {
+    errors.push(`cloud.interval must be a number of seconds, ${MIN_CLOUD_INTERVAL} or more`);
+  }
+
+  if (!isServerMode(cloud.mode)) {
+    errors.push(`cloud.mode must be one of ${SERVER_MODES.map((mode) => `"${mode}"`).join(", ")}`);
+  }
+
+  return errors;
 }
 
 /**
@@ -308,6 +382,8 @@ export function validateConfig(config: AgentConfig): string[] {
   if (!Number.isInteger(config.backup.retainDays) || config.backup.retainDays < 1) {
     errors.push("backup.retain_days must be a whole number of 1 or more");
   }
+
+  errors.push(...validateCloudConfig(config.cloud));
 
   return errors;
 }

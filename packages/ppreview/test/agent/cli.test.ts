@@ -244,4 +244,68 @@ describe("ppreview agent", () => {
       expect(process.exit).toHaveBeenCalledWith(1);
     });
   });
+
+  describe("cloud", () => {
+    let root: string;
+    let config: string;
+
+    beforeEach(() => {
+      root = mkdtempSync(join(tmpdir(), "ppreview-cli-"));
+      config = join(root, "config.toml");
+      writeFileSync(config, 'tld = "previews.example.com"\n');
+      vi.spyOn(process, "getuid").mockReturnValue(0);
+    });
+
+    afterEach(() => {
+      delete process.env.PPREVIEW_CLOUD_TOKEN;
+      rmSync(root, { recursive: true, force: true });
+    });
+
+    const cloudOf = () => readFileSync(config, "utf-8");
+    const connect = (): string[] => ["cloud", "connect", "--config", config, "--no-restart", "--url", "https://cloud.example.com", "--server", "server-a"];
+
+    it("connects with a token flag, without printing the token", async () => {
+      const { out, err } = await run([...connect(), "--token", "secret-token", "--mode", "execute"]);
+
+      expect(err).toEqual([]);
+      expect(cloudOf()).toContain('token = "secret-token"');
+      expect(cloudOf()).toContain('mode = "execute"');
+      expect(out.join("\n")).toContain("server-a on https://cloud.example.com, mode execute");
+      expect(out.join("\n")).not.toContain("secret-token");
+    });
+
+    it("reads the token from PPREVIEW_CLOUD_TOKEN", async () => {
+      process.env.PPREVIEW_CLOUD_TOKEN = "env-token";
+
+      await run(connect());
+
+      expect(cloudOf()).toContain('token = "env-token"');
+    });
+
+    it("refuses two token sources, and bad values", async () => {
+      expect((await run([...connect(), "--token", "t", "--token-stdin"])).err).toEqual([
+        "Error: give the token with --token or --token-stdin, not both",
+      ]);
+      expect((await run(connect())).err.at(-1)).toBe("Error: cloud.token is required");
+      expect(process.exitCode).toBe(1);
+      expect(cloudOf()).not.toContain("[cloud]");
+    });
+
+    it("disconnects", async () => {
+      await run([...connect(), "--token", "t"]);
+
+      const { out } = await run(["cloud", "disconnect", "--config", config, "--no-restart"]);
+
+      expect(out.at(-1)).toBe(`Removed [cloud] from ${config}`);
+      expect(cloudOf()).toBe('tld = "previews.example.com"\n');
+      expect((await run(["cloud", "disconnect", "--config", config, "--no-restart"])).out.at(-1)).toContain("nothing to do");
+    });
+
+    it("refuses to run without root, or without an action", async () => {
+      vi.spyOn(process, "getuid").mockReturnValue(1000);
+      expect((await run([...connect(), "--token", "t"])).err).toEqual(["Error: run ppreview agent cloud connect as root (sudo)"]);
+      expect((await run(["cloud"])).err.at(-1)).toBe("Error: use ppreview agent cloud connect or ppreview agent cloud disconnect");
+      expect(process.exit).toHaveBeenCalledWith(1);
+    });
+  });
 });

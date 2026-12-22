@@ -273,3 +273,66 @@ describe("loadConfig max_running_projects", () => {
     expect(load("max_running_projects = 8").maxRunningProjects).toBe(8);
   });
 });
+
+describe("loadConfig cloud", () => {
+  let dir = "";
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "ppreview-config-"));
+  });
+
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  function load(content: string) {
+    const path = join(dir, "config.toml");
+    writeFileSync(path, `tld = "example.com"\nprojects_dir = "/home/ddev/www"\n${content}\n`);
+    return loadConfig(path);
+  }
+
+  it("has no report task without a [cloud] section", () => {
+    const config = load("");
+    expect(config.cloud).toBeUndefined();
+    expect(validateConfig(config)).toEqual([]);
+  });
+
+  it("reads the section, with a dry run every 10 s by default", () => {
+    const config = load('[cloud]\nurl = "https://cloud.example.com"\ntoken = "t0ken"\nserver = "server-a"');
+    expect(config.cloud).toEqual({ url: "https://cloud.example.com", token: "t0ken", server: "server-a", interval: 10, mode: "dry-run" });
+    expect(validateConfig(config)).toEqual([]);
+  });
+
+  it("reads the interval and the mode cap", () => {
+    const config = load('[cloud]\nurl = "https://cloud.example.com"\ntoken = "t"\nserver = "s"\ninterval = 30\nmode = "execute"');
+    expect(config.cloud).toMatchObject({ interval: 30, mode: "execute" });
+  });
+
+  it("reports what is missing", () => {
+    expect(validateConfig(load("[cloud]"))).toEqual([
+      "cloud.url must be a URL, e.g. https://cloud.example.com",
+      "cloud.token is required",
+      "cloud.server is required: the name of this server in the control plane",
+    ]);
+  });
+
+  it("reports bad values", () => {
+    const errors = validateConfig(load('[cloud]\nurl = "http://cloud.example.com"\ntoken = " "\nserver = "s"\ninterval = 1\nmode = "root"'));
+    expect(errors).toEqual([
+      "cloud.url must use https (http only for localhost)",
+      "cloud.token is required",
+      "cloud.interval must be a number of seconds, 5 or more",
+      'cloud.mode must be one of "read-only", "dry-run", "execute"',
+    ]);
+  });
+
+  it("accepts plain HTTP on this machine only", () => {
+    for (const url of ["http://localhost:3000", "http://127.0.0.1:3000", "http://[::1]:3000"]) {
+      expect(validateConfig(load(`[cloud]\nurl = "${url}"\ntoken = "t"\nserver = "s"`))).toEqual([]);
+    }
+  });
+
+  it("reports a cloud key that is not a section", () => {
+    expect(validateConfig(load('cloud = "https://cloud.example.com"'))).toContain("cloud.token is required");
+  });
+});

@@ -69,6 +69,8 @@ One package, [`ppreview`](packages/ppreview/), holds the CLI and the server agen
 | `ppreview setup\|deploy\|destroy` | CLI for deploying projects from CI | [packages/ppreview/README.md](packages/ppreview/README.md) |
 | `ppreview agent <command>` | Server agent (auth, scale-to-zero, upgrades) | [docs/agent.md](docs/agent.md) |
 
+[`@ppreview/protocol`](packages/protocol/) holds the types of the protocol between the agent and a control plane (`[cloud]` in the agent config), with no dependency.
+
 ## Requirements
 
 **Server:**

@@ -18,7 +18,8 @@
     "url": "https://github.com/weareikko/ppreview"
   },
   "workspaces": [
-    "packages/*"
+    "packages/protocol",
+    "packages/ppreview"
   ],
   "type": "module",
   "scripts": {

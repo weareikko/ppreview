@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { builtinModules } from "node:module";
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 
 const pkg = JSON.parse(readFileSync("./package.json", "utf-8"));
@@ -23,6 +24,13 @@ export default defineConfig({
   },
   define: {
     __VERSION__: JSON.stringify(pkg.version),
+  },
+  resolve: {
+    alias: {
+      // A workspace package, bundled from its source: the agent gets no new
+      // runtime dependency, and neither the tests nor the build need its dist
+      "@ppreview/protocol": fileURLToPath(new URL("../protocol/src/index.ts", import.meta.url)),
+    },
   },
   build: {
     lib: {

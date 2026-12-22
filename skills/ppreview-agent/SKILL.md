@@ -72,6 +72,18 @@ A second run applies the flags you give it, not the flags of the first run. Pass
 
 When the config exists, setup does not change it. With a new `--dns-provider`, it prints the `[tls]` section to add by hand.
 
+## `ppreview agent cloud connect` / `disconnect`
+
+Connect the agent to a control plane, as root. `connect` checks the values like the config check, writes or replaces `[cloud]` in `/etc/ppreview/config.toml` (atomic, owner and mode kept, other lines and comments kept), then restarts `ppreview-agent`. It keeps the current mode and interval unless `--mode` is given. `disconnect` removes `[cloud]` and restarts.
+
+```bash
+sudo ppreview agent cloud connect --url https://cloud.example.com --server server-a --token-stdin   # paste the token
+sudo ppreview agent cloud connect --url https://cloud.example.com --server server-a --token-stdin --mode execute
+sudo ppreview agent cloud disconnect
+```
+
+The token comes from `--token-stdin` (first line of stdin), `--token` (stays in the shell history) or `PPREVIEW_CLOUD_TOKEN`. `-c/--config` picks another config, `--no-restart` skips the restart. A fresh server: install Node.js 24, `sudo npm install -g ppreview`, `sudo ppreview agent setup --tld=...`, then `connect`.
+
 ## `ppreview agent upgrade`
 
 `update` is an alias.
@@ -223,6 +235,9 @@ Edit `/etc/ppreview/config.toml` as root, then `sudo systemctl restart ppreview-
 | `[auth] basic_auth` | `[]` | `"user:password"` strings, or `{ username, password }` tables |
 | `[[auth.rules]]` | none | `match` (hostname glob), `policy`, optional `tokens` and `allowed_ips`. First match wins, after the global `allowed_ips` |
 | `[tls] dns_provider`, `ca_server`, `[tls.dns_env]` | none | Wildcard certificate through DNS-01. A restart does not apply a change: migration `0016__wildcard_dns_challenge` applies a first `[tls]` on a server set up before it (`sudo ppreview agent upgrade`); otherwise run `sudo ppreview agent setup` again with the flags of the first run |
+| `[cloud] url`, `token`, `server` | none | Report to a control plane: base URL (https, or http on localhost), token of the server, name of the server in the control plane. Without `[cloud]`, no report |
+| `[cloud] interval` | `10` | Seconds between reports, 5 or more. The control plane can ask for another one |
+| `[cloud] mode` | `dry-run` | Cap for the commands of the control plane: `read-only` (refuse), `dry-run` (log, report done) or `execute` (run as `ddev`). The stricter of this and the mode of the control plane wins |
 | `[tls] domains` | none | Other domains of the projects (a `project_tld`, `additional_fqdns`), for example `["example.org"]`. Each adds `<domain>` and `*.<domain>` to the certificate of `<tld>` (one ACME order for all names). Without `*.`. Needs `dns_provider`. Apply a change with `sudo ppreview agent upgrade`: it writes the TLS store and runs `ddev start` on one running project |
 
 Example:
@@ -250,7 +265,7 @@ match = "*.public.*"
 policy = "allow"
 ```
 
-Validation errors that stop `start` and `destroy`: `tld is required`, `port must be between 1 and 65535`, `max_running_projects must be a whole number, 0 or more`, `auth.default_policy must be ...`, `backup.dir must be an absolute path`, `backup.dir must not be projects_dir, be inside it or contain it`, `backup.retain_days must be a whole number of 1 or more`, errors on `tls.dns_env` keys, and errors on `tls.domains` (`tls.domains needs tls.dns_provider ...`, `tls.domains: write "example.org" instead of "*.example.org" ...`, `tls.domains: "..." is not a lower-case domain name`).
+Validation errors that stop `start` and `destroy`: `tld is required`, `port must be between 1 and 65535`, `max_running_projects must be a whole number, 0 or more`, `auth.default_policy must be ...`, `backup.dir must be an absolute path`, `backup.dir must not be projects_dir, be inside it or contain it`, `backup.retain_days must be a whole number of 1 or more`, errors on `tls.dns_env` keys, errors on `[cloud]` (`cloud.url must use https (http only for localhost)`, `cloud.token is required`, `cloud.server is required ...`, `cloud.interval must be ...`, `cloud.mode must be one of ...`), and errors on `tls.domains` (`tls.domains needs tls.dns_provider ...`, `tls.domains: write "example.org" instead of "*.example.org" ...`, `tls.domains: "..." is not a lower-case domain name`).
 
 ## `max_running_projects`
 
@@ -293,6 +308,7 @@ Forward auth, the access log and the waiting page find the project from the host
 | `ddev start` waits about 60 seconds for the router, or fails with `ddev-router failed to become ready` | `docker exec ddev-router grep -c ppreview /healthcheck.sh` must print a number above 0. If it prints `0`, run `sudo ppreview agent upgrade` (migration `0027__router_healthcheck`). `docker exec ddev-router cat /tmp/ddev-traefik-errors.txt` shows `Router count mismatch` when the check still waits |
 | Preview stays on the waiting page | `ddev list`, then `ddev start` in the project directory to see the DDEV error. Check `max_running_projects` and the journal |
 | A deploy fails in `git fetch` with `getaddrinfo() thread failed to start`, or in `mkcert` with `failed to create new OS thread` | The `ddev` user is at its `nproc` limit (`/etc/security/limits.d/ppreview.conf`). Run `sudo ppreview agent audit` (`ddev threads` check) and `ddev list`. Stop projects, or set `max_running_projects` |
+| The control plane shows the server as silent, or its commands fail | `journalctl -u ppreview-agent | grep cloud`: `report refused: 401` is a wrong `[cloud] token`, `400 Token belongs to ...` a wrong `server`. Commands log as `[cloud] [execute] …` or `[cloud] [dry-run] …`; a command refused in `read-only` or `dry-run` follows `[cloud] mode`. A server with the former `ppreview-reporter.service`: `sudo ppreview agent upgrade` (migration `0028__cloud_reporter_to_agent`) moves its settings to `[cloud]` |
 | Project stops too soon | Raise `idle_timeout`, or set `idle_timeout: never` in the project |
 | `cannot read ... (EACCES): connect as the ddev user` | Run `destroy`, `status` and `export` as `ddev`, not as another user |
 | `Refusing to remove ...: it is not inside the projects directory` | Set `projects_dir` to the directory that `ppreview deploy` uses |

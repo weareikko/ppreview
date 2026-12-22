@@ -32,7 +32,8 @@ npm run build
 ```
 ppreview/
 ├── packages/
-│   └── ppreview/        # The npm package: CLI (src/) and server agent (src/agent/)
+│   ├── ppreview/          # The npm package: CLI (src/) and server agent (src/agent/)
+│   └── protocol/          # @ppreview/protocol: types of the protocol between the agent and a control plane
 ├── skills/              # Agent skills (ppreview-cli, ppreview-agent)
 ├── examples/            # CI configuration examples
 ├── docs/                # Documentation and plans
@@ -128,7 +129,7 @@ Do not write the pull request number: the release adds it. A pull request that c
 
 ## Releases
 
-One package, `ppreview`, holds the CLI and the agent. Each merge into `main` releases what its fragments describe: the `Release` workflow (`.github/workflows/publish.yml`) runs the tests, then the [`weareikko/changelog`](https://github.com/weareikko/changelog#release-1) action computes the next version, folds the fragments into `CHANGELOG.md`, bumps the version, commits `Release X.Y.Z`, tags `X.Y.Z` (no `v` prefix), pushes and creates the GitHub release. The workflow then publishes the package to npm. Merged Renovate pull requests become `Dependencies` entries. Without a fragment or a Renovate pull request since the last release, nothing is released.
+The `ppreview` package holds the CLI and the agent; `@ppreview/protocol` holds the types of the protocol between the agent and a control plane, with the same version. Each merge into `main` releases what its fragments describe: the `Release` workflow (`.github/workflows/publish.yml`) runs the tests, then the [`weareikko/changelog`](https://github.com/weareikko/changelog#release-1) action computes the next version, folds the fragments into `CHANGELOG.md`, bumps the version, commits `Release X.Y.Z`, tags `X.Y.Z` (no `v` prefix), pushes and creates the GitHub release. The workflow then publishes the package to npm. Merged Renovate pull requests become `Dependencies` entries. Without a fragment or a Renovate pull request since the last release, nothing is released.
 
 The version comes from the entries. On 0.x, a breaking entry (`- **CLI**: Breaking: …`) gives a minor version and any other entry a patch version. To force a bump, run the workflow from the Actions tab or with:
 

@@ -216,7 +216,7 @@ ${env}
 }
 
 /** Escape a value for a basic (double-quoted) TOML string. */
-function escapeTomlString(value: string): string {
+export function escapeTomlString(value: string): string {
   return value
     .replace(/\\/g, "\\\\")
     .replace(/"/g, '\\"')

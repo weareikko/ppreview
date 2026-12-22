@@ -133,3 +133,21 @@ match = "api.*"
 policy = "token"
 tokens = ["api-specific-token"]
 allowed_ips = ["203.0.113.10"]  # optional: these IPs pass this rule
+
+# Control plane: report the state of the server and run the commands it sends
+# back. The agent opens every connection (outgoing HTTPS), so the server needs
+# no inbound port. Without this section, the agent does not report.
+# [cloud]
+# Base URL of the control plane: https, or http on localhost only
+# url = "https://cloud.example.com"
+# Token of this server, given by the control plane
+# token = "..."
+# Name of this server in the control plane
+# server = "server-a"
+# Seconds between two reports (default: 10, at least 5); the control plane can
+# ask for another interval
+# interval = 10
+# Cap for the commands of the control plane: "read-only" refuses them,
+# "dry-run" (default) logs them and reports them done, "execute" runs them as
+# the ddev user. The stricter of this and the mode of the control plane wins.
+# mode = "dry-run"
