@@ -120,7 +120,7 @@ export function auditServices(io: SetupIo = nodeIo): AuditCheck[] {
   });
 
   // ppreview agent
-  const agentActive = isServiceActive("ppreview agent", io);
+  const agentActive = isServiceActive("ppreview-agent", io);
   checks.push({
     name: "ppreview agent",
     status: agentActive ? "pass" : "fail",
